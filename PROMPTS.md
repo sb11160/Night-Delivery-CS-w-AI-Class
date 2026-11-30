@@ -35,3 +35,17 @@ Every prompt given to the AI (Claude Code) for this project, word for word and i
     Keep the graphics simple using pygame shapes and colors. Make sure the game runs properly and is playable.
 
     make sure u commit and push ( we will be doing this each iteration of the prompt when we change and improve the project )
+
+14. run it for me so i can play, i dont understand how to run it
+
+### Version 2: delivery missions
+
+15. I want to make Night Deliveries feel more like an actual game. Add a basic delivery mission system where the player can choose between 3 different delivery jobs, each with a different pickup location, destination, and reward.
+
+    Once a job is selected, show the pickup location on the map. After collecting the package, show the delivery destination. When the player reaches the destination, complete the delivery and reward them with money.
+
+    Display the active mission and current earnings on the screen. Make the locations easy to identify with colored markers.
+
+    Keep the existing driving mechanics and city design intact. Make sure everything works with the current code rather than rebuilding the game from scratch.
+
+    Also, add this prompt word for word to PROMPTS.md, run the game to check that everything works, and commit and push the changes to GitHub.

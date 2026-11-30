@@ -11,6 +11,7 @@ Run it with:  python main.py
 
 import math
 import random
+from collections import namedtuple
 
 import pygame
 
@@ -50,6 +51,13 @@ CAR_COLOR = (220, 70, 60)
 TEXT_COLOR = (225, 225, 235)
 KEY_COLOR = (255, 200, 80)
 TITLE_COLOR = (255, 200, 80)
+PICKUP_COLOR = (80, 225, 120)     # green markers: where to collect a package
+DROPOFF_COLOR = (255, 150, 50)    # orange markers: where to deliver it
+MONEY_COLOR = (120, 230, 140)
+DIM_TEXT_COLOR = (165, 165, 180)
+
+ARRIVE_RADIUS = 45      # how close (in pixels) the car must get to a marker
+MINIMAP_SCALE = 0.07    # the minimap is the city shrunk to 7% of its size
 
 
 # ----------------------------------------------------------------------------
@@ -251,6 +259,74 @@ def build_city(seed=7):
 
 
 # ----------------------------------------------------------------------------
+# Delivery jobs
+# ----------------------------------------------------------------------------
+
+Place = namedtuple("Place", "name x y")
+Job = namedtuple("Job", "cargo pickup dropoff reward")
+
+
+def curb_spot(col, row, side):
+    """A point on the road next to the middle of one side of a city block.
+
+    col and row pick the block (0, 0 is the top-left one), and side is
+    "top", "bottom", "left" or "right".
+    """
+    left = col * CELL + ROAD_W
+    top = row * CELL + ROAD_W
+    size = CELL - ROAD_W
+    offset = 32   # how far out into the road the spot is
+    if side == "top":
+        return left + size // 2, top - offset
+    if side == "bottom":
+        return left + size // 2, top + size + offset
+    if side == "left":
+        return left - offset, top + size // 2
+    return left + size + offset, top + size // 2
+
+
+# Shops where packages are picked up: (name, what they sell, (col, row, side))
+SHOPS = [
+    ("Luigi's Pizza", "Pizza", (0, 0, "bottom")),
+    ("Corner Market", "Groceries", (3, 1, "right")),
+    ("Green Leaf Florist", "Flowers", (1, 2, "bottom")),
+    ("Night Owl Pharmacy", "Medicine", (4, 3, "left")),
+    ("Page Turner Books", "Books", (5, 0, "bottom")),
+    ("Quick Parcel Depot", "Parcel", (2, 4, "top")),
+]
+
+# Places packages get delivered to: (name, (col, row, side))
+DESTINATIONS = [
+    ("Maple Apartments", (5, 4, "left")),
+    ("City Hospital", (4, 1, "top")),
+    ("Riverside House", (0, 4, "top")),
+    ("Sunset Hotel", (2, 0, "right")),
+    ("Oak Street Office", (1, 3, "right")),
+    ("College Dorms", (3, 2, "bottom")),
+    ("Fire Station", (5, 2, "top")),
+    ("Hilltop Cottage", (0, 2, "right")),
+]
+
+PICKUP_PLACES = [(Place(name, *curb_spot(*spot)), cargo) for name, cargo, spot in SHOPS]
+DROPOFF_PLACES = [Place(name, *curb_spot(*spot)) for name, spot in DESTINATIONS]
+
+
+def make_job_offers(rng, count=3):
+    """Make `count` random jobs, each starting at a different shop.
+
+    Longer trips pay more: the reward grows with the distance between the
+    pickup and the destination, rounded to the nearest $5.
+    """
+    offers = []
+    for pickup, cargo in rng.sample(PICKUP_PLACES, count):
+        dropoff = rng.choice(DROPOFF_PLACES)
+        distance = abs(pickup.x - dropoff.x) + abs(pickup.y - dropoff.y)
+        reward = 5 * round((15 + distance / 50) / 5)
+        offers.append(Job(cargo, pickup, dropoff, reward))
+    return offers
+
+
+# ----------------------------------------------------------------------------
 # The player's car
 # ----------------------------------------------------------------------------
 
@@ -404,6 +480,8 @@ class Game:
         ("W / Up", "Accelerate"),
         ("S / Down", "Brake / Reverse"),
         ("A D / Left Right", "Steer"),
+        ("1 / 2 / 3", "Choose a job"),
+        ("X", "Cancel job"),
         ("R", "Reset car"),
         ("H", "Hide this help"),
         ("Esc", "Quit"),
@@ -423,14 +501,46 @@ class Game:
         self.show_help = True
         self.camera = (0, 0)
 
+        # Delivery missions
+        self.rng = random.Random()
+        self.money = 0
+        self.deliveries = 0
+        self.job_offers = make_job_offers(self.rng)
+        self.job = None              # the job being worked on right now
+        self.has_package = False     # True once the package is in the car
+        self.message = ("", "")      # pop-up message and a smaller line under it
+        self.message_time = 0.0      # seconds left to show the message
+        self.time = 0.0              # total time played, used to animate markers
+        self.small_font = make_font(15)
+        self.minimap = pygame.transform.smoothscale(
+            self.world, (int(WORLD_W * MINIMAP_SCALE), int(WORLD_H * MINIMAP_SCALE)))
+        self.marker_glows = {color: make_glow(80, tuple(c // 3 for c in color))
+                             for color in (PICKUP_COLOR, DROPOFF_COLOR)}
+        self.show_message("Choose a delivery job", "Press 1, 2 or 3 (jobs are listed top right)")
+
+    JOB_KEYS = {
+        pygame.K_1: 0, pygame.K_2: 1, pygame.K_3: 2,
+        pygame.K_KP1: 0, pygame.K_KP2: 1, pygame.K_KP3: 2,
+    }
+
     def handle_key(self, key):
         if key == pygame.K_r:
             self.car.reset()
         elif key == pygame.K_h:
             self.show_help = not self.show_help
+        elif key in self.JOB_KEYS:
+            if self.job is None:
+                self.start_job(self.JOB_KEYS[key])
+            else:
+                self.show_message("You already have a job", "Finish it, or press X to cancel it")
+        elif key == pygame.K_x and self.job is not None:
+            self.cancel_job()
 
     def update(self, dt, throttle, steer):
         self.car.update(dt, throttle, steer, self.solids)
+        self.time += dt
+        self.message_time = max(0.0, self.message_time - dt)
+        self.update_mission()
         # Keep the camera centered on the car, but don't show past the city edge.
         cam_x = min(max(self.car.x - SCREEN_W / 2, 0), WORLD_W - SCREEN_W)
         cam_y = min(max(self.car.y - SCREEN_H / 2, 0), WORLD_H - SCREEN_H)
@@ -440,6 +550,7 @@ class Game:
         cam_x, cam_y = self.camera
         screen.fill(SKY)
         screen.blit(self.world, (0, 0), pygame.Rect(cam_x, cam_y, SCREEN_W, SCREEN_H))
+        self.draw_world_marker(screen)
 
         car = self.car
         sx, sy = car.x - cam_x, car.y - cam_y
@@ -460,7 +571,11 @@ class Game:
         sprite = pygame.transform.rotate(sprite, car.angle)
         screen.blit(sprite, sprite.get_rect(center=(sx, sy)))
 
+        self.draw_target_arrow(screen)
         self.draw_hud(screen)
+        self.draw_minimap(screen)
+        self.draw_mission_panel(screen)
+        self.draw_message(screen)
 
     def draw_hud(self, screen):
         title = self.title_font.render("NIGHT DELIVERIES", True, TITLE_COLOR)
@@ -499,6 +614,197 @@ class Game:
         panel.fill((0, 0, 0, 170))
         screen.blit(panel, box.inflate(28, 16))
         screen.blit(speed_text, box)
+
+
+    # ------------------------------------------------------------------
+    # Delivery missions
+    # ------------------------------------------------------------------
+    # A job has two steps: drive to the green pickup marker to collect the
+    # package, then drive to the orange marker to deliver it and get paid.
+
+    def start_job(self, index):
+        self.job = self.job_offers[index]
+        self.has_package = False
+        self.show_message(f"Job accepted: {self.job.cargo} (${self.job.reward})",
+                          f"Pick it up at {self.job.pickup.name} (green marker)")
+
+    def cancel_job(self):
+        self.job = None
+        self.has_package = False
+        self.show_message("Job cancelled", "Choose another job with 1, 2 or 3")
+
+    def target(self):
+        """The place the player should drive to next (None if no job)."""
+        if self.job is None:
+            return None
+        return self.job.dropoff if self.has_package else self.job.pickup
+
+    def target_color(self):
+        return DROPOFF_COLOR if self.has_package else PICKUP_COLOR
+
+    def distance_to_target(self):
+        target = self.target()
+        return math.hypot(target.x - self.car.x, target.y - self.car.y)
+
+    def update_mission(self):
+        if self.job is None or self.distance_to_target() > ARRIVE_RADIUS:
+            return
+        job = self.job
+        if not self.has_package:
+            self.has_package = True
+            self.show_message(f"Picked up the {job.cargo}!",
+                              f"Deliver it to {job.dropoff.name} (orange marker)")
+        else:
+            self.money += job.reward
+            self.deliveries += 1
+            self.job = None
+            self.has_package = False
+            self.job_offers = make_job_offers(self.rng)
+            self.show_message(f"Delivered!  +${job.reward}",
+                              "New jobs are ready: press 1, 2 or 3")
+
+    def show_message(self, text, detail=""):
+        self.message = (text, detail)
+        self.message_time = 3.5
+
+    # ------------------------------------------------------------------
+    # Drawing the missions
+    # ------------------------------------------------------------------
+
+    def draw_world_marker(self, screen):
+        """A glowing, pulsing circle on the road where the player must go."""
+        target = self.target()
+        if target is None:
+            return
+        cam_x, cam_y = self.camera
+        x, y = target.x - cam_x, target.y - cam_y
+        if not (-150 < x < SCREEN_W + 150 and -150 < y < SCREEN_H + 150):
+            return   # too far off screen to see
+        color = self.target_color()
+
+        glow = self.marker_glows[color]
+        screen.blit(glow, glow.get_rect(center=(x, y)), special_flags=pygame.BLEND_RGB_ADD)
+        fill = pygame.Surface((ARRIVE_RADIUS * 2, ARRIVE_RADIUS * 2), pygame.SRCALPHA)
+        pygame.draw.circle(fill, (*color, 60), (ARRIVE_RADIUS, ARRIVE_RADIUS), ARRIVE_RADIUS)
+        screen.blit(fill, fill.get_rect(center=(x, y)))
+        pulse = 3 * math.sin(self.time * 5)
+        pygame.draw.circle(screen, color, (x, y), ARRIVE_RADIUS + pulse, 3)
+
+        label = ("DELIVER: " if self.has_package else "PICKUP: ") + target.name
+        text = self.small_font.render(label, True, (15, 15, 20))
+        box = text.get_rect(midbottom=(x, y - ARRIVE_RADIUS - 10)).inflate(12, 6)
+        pygame.draw.rect(screen, color, box, border_radius=4)
+        screen.blit(text, text.get_rect(center=box.center))
+
+    def draw_target_arrow(self, screen):
+        """When the marker is off screen, an arrow at the edge points to it."""
+        target = self.target()
+        if target is None:
+            return
+        cam_x, cam_y = self.camera
+        tx, ty = target.x - cam_x, target.y - cam_y
+        if 0 <= tx <= SCREEN_W and 0 <= ty <= SCREEN_H:
+            return
+        cx, cy = SCREEN_W / 2, SCREEN_H / 2
+        dx, dy = tx - cx, ty - cy
+        margin = 60
+        scale = min((cx - margin) / abs(dx) if dx else math.inf,
+                    (cy - margin) / abs(dy) if dy else math.inf)
+        ax, ay = cx + dx * scale, cy + dy * scale
+        a = math.atan2(dy, dx)
+        points = [(ax + math.cos(a) * 22, ay + math.sin(a) * 22),
+                  (ax + math.cos(a + 2.4) * 16, ay + math.sin(a + 2.4) * 16),
+                  (ax + math.cos(a - 2.4) * 16, ay + math.sin(a - 2.4) * 16)]
+        pygame.draw.polygon(screen, self.target_color(), points)
+        pygame.draw.polygon(screen, (15, 15, 20), points, 2)
+        meters = self.distance_to_target() / 10
+        text = self.small_font.render(f"{meters:.0f} m", True, TEXT_COLOR)
+        screen.blit(text, text.get_rect(center=(ax - math.cos(a) * 30, ay - math.sin(a) * 30)))
+
+    def draw_minimap(self, screen):
+        """A small map of the whole city in the bottom-left corner."""
+        mm = self.minimap
+        left, top = 20, SCREEN_H - mm.get_height() - 20
+        frame = pygame.Rect(left - 4, top - 4, mm.get_width() + 8, mm.get_height() + 8)
+        pygame.draw.rect(screen, (0, 0, 0), frame)
+        screen.blit(mm, (left, top))
+        pygame.draw.rect(screen, (110, 110, 125), frame, 2)
+
+        def to_map(x, y):
+            return left + x * MINIMAP_SCALE, top + y * MINIMAP_SCALE
+
+        if self.job is None:
+            # Show where each offered job starts, numbered like the job list.
+            for number, job in enumerate(self.job_offers, start=1):
+                pos = to_map(job.pickup.x, job.pickup.y)
+                pygame.draw.circle(screen, PICKUP_COLOR, pos, 8)
+                num = self.small_font.render(str(number), True, (10, 10, 10))
+                screen.blit(num, num.get_rect(center=pos))
+        else:
+            target = self.target()
+            radius = 6 + 2 * math.sin(self.time * 5)
+            pygame.draw.circle(screen, self.target_color(), to_map(target.x, target.y), radius)
+
+        car_pos = to_map(self.car.x, self.car.y)
+        pygame.draw.circle(screen, (255, 255, 255), car_pos, 4)
+        pygame.draw.circle(screen, (0, 0, 0), car_pos, 4, 1)
+
+    def draw_mission_panel(self, screen):
+        """Earnings, plus either the job list or the current job, top right."""
+        lines = [
+            (f"EARNINGS  ${self.money}", self.big_font, MONEY_COLOR),
+            (f"Deliveries completed: {self.deliveries}", self.small_font, TEXT_COLOR),
+            (" ", self.small_font, TEXT_COLOR),
+        ]
+        if self.job is None:
+            lines.append(("CHOOSE A JOB (press 1, 2 or 3)", self.font, KEY_COLOR))
+            for number, job in enumerate(self.job_offers, start=1):
+                lines.append((f"[{number}] {job.cargo}  ${job.reward}", self.font, TEXT_COLOR))
+                lines.append((f"    {job.pickup.name} -> {job.dropoff.name}",
+                              self.small_font, DIM_TEXT_COLOR))
+        else:
+            job = self.job
+            lines.append((f"ACTIVE JOB: {job.cargo}  (${job.reward})", self.font, KEY_COLOR))
+            if self.has_package:
+                lines.append((f"Deliver to {job.dropoff.name}", self.font, DROPOFF_COLOR))
+            else:
+                lines.append((f"Pick up at {job.pickup.name}", self.font, PICKUP_COLOR))
+            lines.append((f"Distance: {self.distance_to_target() / 10:.0f} m",
+                          self.small_font, TEXT_COLOR))
+            lines.append(("X  Cancel job", self.small_font, DIM_TEXT_COLOR))
+
+        rendered = [font.render(text, True, color) for text, font, color in lines]
+        width = max(r.get_width() for r in rendered) + 32
+        height = sum(r.get_height() + 4 for r in rendered) + 24
+        left = SCREEN_W - width - 16
+        panel = pygame.Surface((width, height), pygame.SRCALPHA)
+        panel.fill((0, 0, 0, 170))
+        screen.blit(panel, (left, 16))
+        y = 28
+        for r in rendered:
+            screen.blit(r, (left + 16, y))
+            y += r.get_height() + 4
+
+    def draw_message(self, screen):
+        """Pop-up message below the car, e.g. "Delivered! +$45"."""
+        if self.message_time <= 0:
+            return
+        text, detail = self.message
+        parts = [self.big_font.render(text, True, (255, 255, 255))]
+        if detail:
+            parts.append(self.font.render(detail, True, TEXT_COLOR))
+        width = max(p.get_width() for p in parts) + 40
+        height = sum(p.get_height() + 6 for p in parts) + 18
+        rect = pygame.Rect(0, 0, width, height)
+        rect.center = (SCREEN_W // 2, SCREEN_H // 2 + 120)
+        panel = pygame.Surface(rect.size, pygame.SRCALPHA)
+        panel.fill((0, 0, 0, 190))
+        screen.blit(panel, rect)
+        pygame.draw.rect(screen, self.target_color() if self.job else MONEY_COLOR, rect, 2)
+        y = rect.top + 12
+        for p in parts:
+            screen.blit(p, p.get_rect(midtop=(rect.centerx, y)))
+            y += p.get_height() + 6
 
 
 def main():
