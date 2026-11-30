@@ -17,12 +17,25 @@ camera, `side` to its right and `height` above the road:
 Buildings are boxes standing on the map, and the car is built from a few
 3D boxes. Everything is drawn back to front (far things first), so nearer
 things cover the ones behind them. This is called the "painter's algorithm".
-Things far away fade into a dark purple haze ("fog"), which hides the edge
-of what we draw and makes the night feel deep.
+
+Lighting
+--------
+The road is lit the way real light works. It is first drawn in its fully lit
+colors, then MULTIPLIED by a "light map": a picture of how much light lands
+on each part of the road. The light map starts out almost black (just a bit
+of blue moonlight), then the headlights, streetlights, shop windows and brake
+lights are painted into it as soft glowing shapes. Where the light map is
+bright the road shows up; everywhere else stays dark.
+
+Things that give off their own light (windows, lamps, tail lights) are drawn
+bright on purpose, and soft glows are ADDED on top of them. Distant things
+fade into a dark haze, and the corners of the screen are darkened a little
+(a "vignette") to make it feel like a camera at night.
 """
 
 import math
 import random
+from collections import namedtuple
 
 import pygame
 
@@ -37,29 +50,46 @@ CAMERA_TURN_SPEED = 5.0   # how quickly the camera swings round behind the car
 NEAR = 6.0                # anything closer than this to the camera is cut off
 
 VIEW_DISTANCE = 2000      # buildings further than this aren't drawn
-GROUND_DISTANCE = 1500    # sidewalks and lights on the road further than this aren't drawn
-MARKING_DISTANCE = 950    # road stripes further than this aren't drawn (too small to see)
+GROUND_DISTANCE = 1500    # sidewalks and pools of light further than this aren't drawn
+MARKING_DISTANCE = 800    # road stripes further than this aren't drawn (too dark and small to see)
+COVERED_GROUND_DISTANCE = 450   # ground under buildings further than this isn't drawn
 WINDOW_DISTANCE = 1150    # building windows further than this aren't drawn
+LAMP_DISTANCE = 1300      # streetlights further than this aren't drawn
+LAMP_HAZE_DISTANCE = 800  # the soft haze around a streetlight is only drawn closer than this
+REFLECTION_DISTANCE = 900
+LIGHT_MAP_SCALE = 2       # the light map is drawn at half size (light is soft anyway)
 
-LAMP_HEIGHT = 80          # streetlight height
-POOL_RADIUS = 95          # size of the pool of light under each streetlight
+# ----------------------------------------------------------------------------
+# Lights
+# ----------------------------------------------------------------------------
+LAMP_HEIGHT = 78          # height of a streetlight
+LAMP_ARM = 20             # how far the light hangs out over the road
+POOL_RADIUS = 100         # size of the pool of light under a streetlight
+HEADLIGHT_REACH = 400     # how far the headlights reach down the road
+HEADLIGHT_SPREAD = 150    # how wide the headlight beam gets at the far end
 BEACON_HEIGHT = 320       # height of the beam of light over a delivery marker
 MARKER_RADIUS = 45        # matches ARRIVE_RADIUS in main.py
+
+# How bright the lights are this frame (sent in by the game).
+CarLights = namedtuple("CarLights", "headlights brake reversing")
 
 # ----------------------------------------------------------------------------
 # Colors
 # ----------------------------------------------------------------------------
-SKY_TOP = (2, 3, 10)
-FOG_COLOR = (28, 22, 42)          # far away things fade into this color
-SKYLINE_COLOR = (13, 12, 24)      # far-off buildings painted on the sky
-WINDOW_COLORS = [(255, 214, 120), (255, 236, 170), (180, 220, 255)]
+SKY_TOP = (1, 1, 6)
+FOG_COLOR = (20, 15, 28)          # far away things fade into this color
+SKYLINE_COLOR = (9, 8, 16)        # far-off buildings painted on the sky
+AMBIENT_LIGHT = (40, 44, 66)      # dim blue moonlight that reaches everything
+CAR_AMBIENT = (0.42, 0.45, 0.62)  # the same moonlight, for the car's paint
+
+SODIUM = (255, 160, 60)           # classic orange street lamps
+LED = (200, 215, 255)             # a few newer, white-blue lamps
+WINDOW_COLORS = [(255, 200, 110), (255, 226, 160), (255, 180, 90), (190, 215, 255)]
+TV_COLOR = (110, 150, 255)        # windows lit by a TV flicker blue
 SHOPFRONT_COLORS = [(255, 170, 90), (120, 230, 255), (255, 120, 170)]
-LAMP_COLOR = (255, 228, 160)
-LAMP_POST_COLOR = (70, 72, 84)
-TRUNK_COLOR = (52, 38, 28)
-POOL_COLOR = (64, 52, 26)         # light on the road under a streetlight
-HALO_COLOR = (90, 76, 40)         # glow around a streetlight bulb
-HEADLIGHT_COLOR = (110, 104, 76)
+LAMP_POST_COLOR = (44, 46, 54)
+TRUNK_COLOR = (30, 22, 18)
+HEADLIGHT_LIGHT = (240, 230, 205)
 
 CAR_COLORS = {
     "body": (205, 38, 44),
@@ -67,11 +97,12 @@ CAR_COLORS = {
     "glass": (30, 42, 62),
     "tire": (16, 16, 18),
     "rim": (125, 125, 135),
-    "plate": (215, 215, 200),
-    "head": (255, 250, 220),
     "grille": (20, 20, 24),
 }
-TAIL_OFF, TAIL_ON = (120, 14, 18), (255, 45, 45)
+# Parts of the car that give off their own light (not darkened at night).
+GLOWING_PARTS = {"tail", "brake3", "reverse", "head", "plate"}
+TAIL_DIM, TAIL_BRIGHT = (150, 20, 24), (255, 45, 45)
+BRAKE3_OFF, BRAKE3_ON = (50, 10, 12), (255, 50, 50)
 REVERSE_OFF, REVERSE_ON = (70, 70, 76), (240, 240, 255)
 
 
@@ -91,6 +122,11 @@ def shade(color, amount):
     return (min(255, int(color[0] * amount)),
             min(255, int(color[1] * amount)),
             min(255, int(color[2] * amount)))
+
+
+def lit_color(color, boost=2.8):
+    """A surface's color when fully lit. The light map then darkens it."""
+    return shade(color, min(boost, 255 / max(1, max(color))))
 
 
 def fog_amount(depth):
@@ -118,6 +154,11 @@ def make_glow(radius, color):
     return surf
 
 
+def glow_levels(radius, color, strengths=(1.0, 0.6, 0.3)):
+    """The same glow at a few strengths (used for near, middle and far away)."""
+    return [make_glow(radius, shade(color, s)) for s in strengths]
+
+
 def make_beam(color, width=40, height=200):
     """A soft vertical beam of light, brightest at the bottom and center."""
     surf = pygame.Surface((width, height))
@@ -140,45 +181,97 @@ def make_panorama(screen_w, rng):
     width = int(360 * px_per_degree)
     surf = pygame.Surface((width, HORIZON_Y))
     for y in range(HORIZON_Y):
-        t = (y / (HORIZON_Y - 1)) ** 2.2
+        t = (y / (HORIZON_Y - 1)) ** 2.6
         pygame.draw.line(surf, lerp_color(SKY_TOP, FOG_COLOR, t), (0, y), (width, y))
 
-    for _ in range(int(width * 0.08)):
-        x, y = rng.randrange(width), rng.randrange(int(HORIZON_Y * 0.8))
-        b = int(rng.randint(70, 230) * (1 - y / HORIZON_Y))
+    # City light washes out most stars, so there are only a few faint ones.
+    for _ in range(int(width * 0.05)):
+        x, y = rng.randrange(width), rng.randrange(int(HORIZON_Y * 0.75))
+        b = int(rng.randint(50, 190) * (1 - y / HORIZON_Y))
         surf.set_at((x, y), (b, b, min(255, b + 25)))
 
-    moon_x, moon_y = int(width * 0.32), 70
-    pygame.draw.circle(surf, (238, 234, 212), (moon_x, moon_y), 20)
-    sky_at_moon = lerp_color(SKY_TOP, FOG_COLOR, (moon_y / HORIZON_Y) ** 2.2)
-    pygame.draw.circle(surf, sky_at_moon, (moon_x + 9, moon_y - 5), 18)   # crescent
+    moon_x, moon_y = int(width * 0.32), 64
+    halo = make_glow(46, (26, 26, 30))
+    surf.blit(halo, halo.get_rect(center=(moon_x, moon_y)), special_flags=pygame.BLEND_RGB_ADD)
+    pygame.draw.circle(surf, (225, 222, 200), (moon_x, moon_y), 17)
+    sky_at_moon = lerp_color(SKY_TOP, FOG_COLOR, (moon_y / HORIZON_Y) ** 2.6)
+    pygame.draw.circle(surf, sky_at_moon, (moon_x + 8, moon_y - 5), 15)   # crescent
 
     x = 0
     while x < width:
         bw, bh = rng.randint(18, 70), rng.randint(14, 85)
         pygame.draw.rect(surf, SKYLINE_COLOR, (x, HORIZON_Y - bh, bw, bh))
-        for _ in range(bw * bh // 120):
-            if rng.random() < 0.5:
+        for _ in range(bw * bh // 140):
+            if rng.random() < 0.4:
                 wx = x + rng.randint(2, max(2, bw - 3))
                 wy = HORIZON_Y - rng.randint(3, max(3, bh - 2))
-                surf.set_at((wx, wy), (95, 80, 48))
+                surf.set_at((wx, wy), (85, 66, 36))
         x += bw + rng.randint(0, 5)
+        if rng.random() < 0.05:   # a red light blinking on top of a tower
+            pygame.draw.circle(surf, (140, 20, 20), (x - bw // 2, HORIZON_Y - bh - 2), 1)
     return surf.convert(), px_per_degree
 
 
-def make_ground_fog(screen_w, screen_h):
-    """A see-through layer that darkens the road more the further away it is.
+def make_ground_layers(screen_w, screen_h):
+    """Two layers for the road, worked out once, row by row.
 
-    Every row of the screen below the horizon is a fixed distance away, so the
-    haze can be worked out once, row by row, and reused every frame.
+    Every row of the screen below the horizon is a fixed distance away, so we
+    know how much moonlight reaches it and how much haze is in front of it.
+    The moonlight layer is the starting point of the (half-size) light map.
     """
     height = screen_h - HORIZON_Y
-    surf = pygame.Surface((screen_w, height), pygame.SRCALPHA)
+    s = LIGHT_MAP_SCALE
+    moonlight = pygame.Surface((screen_w // s, height // s))
+    haze = pygame.Surface((screen_w, height))
     for row in range(height):
         depth = FOCAL * CAMERA_HEIGHT / (row + 0.5)
-        alpha = int(255 * fog_amount(depth))
-        surf.fill((*FOG_COLOR, alpha), (0, row, screen_w, 1))
-    return surf
+        f = fog_amount(depth)
+        haze.fill(shade(FOG_COLOR, f), (0, row, screen_w, 1))
+        if row % s == 0:
+            moonlight.fill(shade(AMBIENT_LIGHT, 1 - f), (0, row // s, screen_w // s, 1))
+    return moonlight, haze
+
+
+def make_vignette(screen_w, screen_h):
+    """Darker corners, like looking through a camera lens at night."""
+    small_w, small_h = 64, 45
+    small = pygame.Surface((small_w, small_h))
+    for y in range(small_h):
+        for x in range(small_w):
+            dx = (x + 0.5) / (small_w / 2) - 1
+            dy = (y + 0.5) / (small_h / 2) - 1
+            r = min(1.0, math.sqrt(dx * dx + dy * dy) / 1.3)
+            v = int(255 * (1 - 0.5 * r ** 2.4))
+            small.set_at((x, y), (v, v, v))
+    return pygame.transform.smoothscale(small, (screen_w, screen_h))
+
+
+SIZE_STEP = math.log(1.08)
+
+
+def round_size(v):
+    """Round a size to the nearest step of about 8% (small sizes exactly)."""
+    if v < 12:
+        return max(2, int(v))
+    return int(math.exp(round(math.log(v) / SIZE_STEP) * SIZE_STEP))
+
+
+def ray_hits_rect(ox, oy, dx, dy, rect):
+    """How far along a ray (from ox, oy going dx, dy) it first hits a rectangle."""
+    t_near, t_far = 0.0, math.inf
+    for origin, direction, low, high in ((ox, dx, rect.left, rect.right),
+                                         (oy, dy, rect.top, rect.bottom)):
+        if abs(direction) < 1e-9:
+            if origin < low or origin > high:
+                return None
+            continue
+        t1, t2 = (low - origin) / direction, (high - origin) / direction
+        if t1 > t2:
+            t1, t2 = t2, t1
+        t_near, t_far = max(t_near, t1), min(t_far, t2)
+        if t_near > t_far:
+            return None
+    return t_near
 
 
 # ----------------------------------------------------------------------------
@@ -225,31 +318,59 @@ class Camera:
 
 
 # ----------------------------------------------------------------------------
+# Streetlights
+# ----------------------------------------------------------------------------
+
+class StreetLamp:
+    def __init__(self, x, y, dx, dy, rng):
+        self.x, self.y = x, y                                      # bottom of the pole
+        self.hx, self.hy = x + dx * LAMP_ARM, y + dy * LAMP_ARM    # the light itself
+        self.px, self.py = x + dx * 34, y + dy * 34                # middle of its pool of light
+        self.color = SODIUM if rng.random() < 0.8 else LED
+        self.faulty = rng.random() < 0.04    # a few old lamps sputter
+        self.phase = rng.random() * 10
+
+    def brightness(self, time):
+        if not self.faulty:
+            return 1.0
+        wave = (math.sin(time * 13 + self.phase) + math.sin(time * 7.7 + self.phase * 1.7)
+                + math.sin(time * 2.1 + self.phase * 0.3))
+        return 0.15 if wave > 1.6 else 1.0
+
+
+# ----------------------------------------------------------------------------
 # Buildings
 # ----------------------------------------------------------------------------
 
 def make_windows(length, height, rng):
-    """Lit windows for one wall: (start, end, bottom, top, color).
+    """Lit windows for one wall: (start, end, bottom, top, color, tv_phase).
 
-    start and end are fractions (0 to 1) of the way along the wall.
-    Dark windows aren't stored at all, since the wall is already dark.
+    start and end are fractions (0 to 1) of the way along the wall. It's 2 AM,
+    so most windows are dark, and dark windows aren't stored at all. A few
+    windows flicker blue from a TV (tv_phase is None for the rest).
+    Also returns the color of the lit shop window at street level, if any.
     """
     windows = []
     cols = int((length - 12) // 22)
     floors = int((height - 24) // 26)
     if cols < 1:
-        return windows
+        return windows, None
     margin = (length - cols * 22) / 2
     for floor in range(floors):
+        chance = rng.choice([0.04, 0.18, 0.3, 0.45])   # some floors are all asleep
         bottom = 30 + floor * 26
         for c in range(cols):
-            if rng.random() < 0.33:
+            if rng.random() < chance:
                 start = margin + c * 22 + 6
-                windows.append((start / length, (start + 10) / length,
-                                bottom, bottom + 12, rng.choice(WINDOW_COLORS)))
-    if rng.random() < 0.35:   # a lit shop window at street level
-        windows.append((0.08, 0.92, 4, 17, rng.choice(SHOPFRONT_COLORS)))
-    return windows
+                tv = rng.random() < 0.12
+                color = TV_COLOR if tv else rng.choice(WINDOW_COLORS)
+                windows.append((start / length, (start + 10) / length, bottom, bottom + 12,
+                                color, rng.random() * 10 if tv else None))
+    shop = None
+    if rng.random() < 0.3:
+        shop = rng.choice(SHOPFRONT_COLORS)
+        windows.append((0.08, 0.92, 4, 17, shop, None))
+    return windows, shop
 
 
 class Wall:
@@ -258,7 +379,7 @@ class Wall:
         self.bx, self.by = b
         self.nx, self.ny = normal          # points out of the building
         self.color = shade(color, brightness)
-        self.edge = shade(color, brightness * 1.7)
+        self.edge = shade(color, brightness * 1.6)
         self.windows = windows
 
 
@@ -268,7 +389,8 @@ class Building:
     def __init__(self, rect, color, height, rng):
         self.rect = rect
         self.height = height
-        wall_color = shade(color, 1.3)
+        self.shop_lights = []      # light spilling from shop windows onto the sidewalk
+        wall_color = shade(color, 0.85)
         l, t, r, b = rect.left, rect.top, rect.right, rect.bottom
         # Each wall faces a different way, so give each its own brightness.
         sides = [((l, t), (r, t), (0, -1), 0.62),   # north
@@ -278,8 +400,11 @@ class Building:
         self.walls = []
         for a, b2, normal, brightness in sides:
             length = math.hypot(b2[0] - a[0], b2[1] - a[1])
-            self.walls.append(Wall(a, b2, normal, brightness, wall_color,
-                                   make_windows(length, height, rng)))
+            windows, shop = make_windows(length, height, rng)
+            self.walls.append(Wall(a, b2, normal, brightness, wall_color, windows))
+            if shop:
+                mx, my = (a[0] + b2[0]) / 2, (a[1] + b2[1]) / 2
+                self.shop_lights.append((mx + normal[0] * 26, my + normal[1] * 26, shop))
 
 
 def make_outskirts(world_w, world_h, rng, colors):
@@ -383,8 +508,9 @@ def build_car_model():
     # Cabin: glass all round with a painted roof. It narrows towards the top.
     faces += car_box(-12, 9, -11, 11, 15, 24, {"top": "body", "other": "glass"},
                      top=(-8, 5, -8.5, 8.5))
-    # Small rear spoiler.
+    # Small rear spoiler, with a third brake light on the back of it.
     faces += car_box(-25, -21, -11.5, 11.5, 15.5, 17, "trim")
+    faces.append(decal(-25.2, -4, 4, 15.7, 16.8, "brake3", -1))
     # Back of the car: bumper, tail lights, reverse lights, number plate.
     back = -25.15
     faces.append(decal(back, -12.5, 12.5, 3, 5.5, "trim", -1))
@@ -412,38 +538,65 @@ class Renderer:
         # A point is on screen sideways if |side| < depth * view_slope.
         self.view_slope = (self.cx + 40) / FOCAL
         self.camera = Camera()
+        self.time = 0.0
+        self.lights = CarLights(1.0, 0.0, False)
+        self.splash = None
         rng = random.Random(11)
 
-        self.road_color = city.road_color
-        self.ground = [(r, c, o) for r, c, o in city.ground]
-        # Sidewalks just outside the city edge, under the outskirts buildings.
-        big = 400
+        # Ground: stored in fully-lit colors (the light map darkens them).
+        self.road_color = lit_color(city.road_color)
+        sidewalk = lit_color(city.sidewalk_color)
+        # Ground under buildings only shows through the narrow alleys, so it's
+        # only drawn when it's close enough for the alleys to be seen.
+        self.ground = [(r, lit_color(c), lit_color(o) if o else None,
+                        COVERED_GROUND_DISTANCE if covered else GROUND_DISTANCE)
+                       for r, c, o, covered in city.ground]
+        big = 400   # sidewalks just outside the city edge, under the outskirts buildings
         self.ground[:0] = [
-            (pygame.Rect(-big, -big, world_w + 2 * big, big), city.sidewalk_color, None),
-            (pygame.Rect(-big, world_h, world_w + 2 * big, big), city.sidewalk_color, None),
-            (pygame.Rect(-big, 0, big, world_h), city.sidewalk_color, None),
-            (pygame.Rect(world_w, 0, big, world_h), city.sidewalk_color, None),
+            (pygame.Rect(-big, -big, world_w + 2 * big, big), sidewalk, None, GROUND_DISTANCE),
+            (pygame.Rect(-big, world_h, world_w + 2 * big, big), sidewalk, None, GROUND_DISTANCE),
+            (pygame.Rect(-big, 0, big, world_h), sidewalk, None, GROUND_DISTANCE),
+            (pygame.Rect(world_w, 0, big, world_h), sidewalk, None, GROUND_DISTANCE),
         ]
         # Road markings: keep their center and size so far ones can be skipped quickly.
-        self.markings = [(r.centerx, r.centery, math.hypot(r.width, r.height) / 2, r, c)
+        self.markings = [(r.centerx, r.centery, math.hypot(r.width, r.height) / 2, r, lit_color(c))
                          for r, c in city.markings]
+
         self.buildings = [Building(r, c, h, rng) for r, c, h in city.buildings]
         self.buildings += make_outskirts(world_w, world_h, rng, building_colors)
-        self.trees = city.trees
-        self.lamps = city.lamps
+        self.shop_lights = [light for b in self.buildings for light in b.shop_lights]
+        self.trees = [(x, y, r, shade(c, 0.7)) for x, y, r, c in city.trees]
+        self.lamps = [StreetLamp(x, y, dx, dy, rng) for x, y, dx, dy in city.lamps]
 
+        # Pictures made once at the start.
         self.panorama, self.px_per_degree = make_panorama(screen_w, rng)
-        self.ground_fog = make_ground_fog(screen_w, screen_h)
-        # Each light comes in 3 strengths, used for near, middle and far away.
-        self.pool_glows = [make_glow(64, shade(POOL_COLOR, s)) for s in (1.0, 0.6, 0.3)]
-        self.halo_glows = [make_glow(64, shade(HALO_COLOR, s)) for s in (1.0, 0.6, 0.3)]
-        self.small_glow = make_glow(32, (150, 30, 30))
+        self.moonlight, self.haze = make_ground_layers(screen_w, screen_h)
+        self.light_map = pygame.Surface(self.moonlight.get_size())               # half size
+        self.light_map_full = pygame.Surface((screen_w, screen_h - HORIZON_Y))   # stretched up
+        self.vignette = make_vignette(screen_w, screen_h)
+
+        # Glows for each kind of light, each at a few strengths.
+        self.lamp_glows = {}
+        for color in (SODIUM, LED):
+            self.lamp_glows[color] = {
+                "pool": glow_levels(64, shade(color, 0.78)),      # light on the road
+                "core": glow_levels(32, shade(color, 0.95)),      # the bright bulb
+                "wash": glow_levels(64, shade(color, 0.2)),       # soft haze around it
+                "streak": glow_levels(32, shade(color, 0.32)),    # reflection on wet road
+            }
+        self.colored_pools = {}   # shop windows and delivery markers
+        self.headlight_hotspot = glow_levels(64, shade(HEADLIGHT_LIGHT, 0.55))
+        self.splash_glows = [make_glow(64, shade(HEADLIGHT_LIGHT, s)) for s in (0.2, 0.35, 0.5, 0.65)]
+        self.red_glows = [make_glow(32, shade((255, 40, 40), s)) for s in (0.22, 0.45, 0.7, 1.0)]
+        self.red_pools = [make_glow(64, shade((255, 30, 30), s)) for s in (0.12, 0.25, 0.4, 0.55)]
         self.white_glow = make_glow(32, (110, 110, 120))
+        self.white_pool = make_glow(64, (90, 90, 100))
         self.beams = {}
         self.car_faces = build_car_model()
         self.label_font = pygame.font.SysFont("consolas,couriernew,arial", 15, bold=True)
         self.labels = {}
         self.scaled_cache = {}
+        self.big_images = 0
 
     # ------------------------------------------------------------------
     # Projection helpers
@@ -479,6 +632,17 @@ class Renderer:
         return [(cx + FOCAL * s / d, HORIZON_Y + FOCAL * (CAMERA_HEIGHT - h) / d)
                 for s, d, h in clipped]
 
+    def project_segment(self, p, q):
+        """Project a line, cutting off any part behind the camera."""
+        if p[1] < NEAR and q[1] < NEAR:
+            return None
+        if p[1] < NEAR or q[1] < NEAR:
+            if q[1] < NEAR:
+                p, q = q, p
+            t = (NEAR - p[1]) / (q[1] - p[1])
+            p = (p[0] + (q[0] - p[0]) * t, NEAR, p[2] + (q[2] - p[2]) * t)
+        return self.project(*p), self.project(*q)
+
     def off_to_one_side(self, points):
         """True if every point is in front of the camera but outside the view."""
         slope = self.view_slope
@@ -487,40 +651,51 @@ class Renderer:
         return (all(s > d * slope for s, d, _ in points) or
                 all(s < -d * slope for s, d, _ in points))
 
-    def scaled(self, surf, key, w, h):
+    def scaled(self, surf, w, h):
         """A resized copy of a light image, remembered so it's only made once.
 
-        Sizes are rounded (big lights more roughly) so the same few copies get
-        reused instead of making a new one every frame.
+        Resizing is slow, so sizes are rounded in steps of about 8% (a glow
+        that's 8% bigger or smaller looks the same). That way the same copies
+        get reused frame after frame instead of making new ones.
         """
-        step_w, step_h = max(4, int(w) // 10), max(4, int(h) // 10)
-        w, h = max(4, int(w) // step_w * step_w), max(4, int(h) // step_h * step_h)
-        cache_key = (key, w, h)
-        image = self.scaled_cache.get(cache_key)
+        w, h = round_size(w), round_size(h)
+        key = (id(surf), w, h)
+        image = self.scaled_cache.get(key)
         if image is None:
-            if len(self.scaled_cache) > 500:
+            big = w * h > 150_000
+            # Keep lots of small copies, but only a few big ones (they use lots of memory).
+            if big and self.big_images > 60 or len(self.scaled_cache) > 3000:
                 self.scaled_cache.clear()
+                self.big_images = 0
             image = pygame.transform.scale(surf, (w, h))
-            self.scaled_cache[cache_key] = image
+            self.scaled_cache[key] = image
+            self.big_images += big
         return image
 
-    def add_light(self, screen, glows, depth, center, w, h):
-        level = min(2, int(fog_amount(depth) * 3))
-        image = self.scaled(glows[level], (id(glows), level), w, h)
-        screen.blit(image, image.get_rect(center=center), special_flags=pygame.BLEND_RGB_ADD)
+    def add_glow(self, target, levels, depth, center, w, h):
+        """Add a glow image (picked by distance) centered on a screen point."""
+        level = min(len(levels) - 1, int(fog_amount(depth) * len(levels)))
+        image = self.scaled(levels[level], w, h)
+        target.blit(image, image.get_rect(center=center), special_flags=pygame.BLEND_RGB_ADD)
 
     # ------------------------------------------------------------------
     # Drawing a frame
     # ------------------------------------------------------------------
 
-    def draw(self, screen, car, marker, time):
-        """Draw the whole 3D view. marker is None or (x, y, color, label)."""
+    def draw(self, screen, car, marker, time, lights):
+        """Draw the whole 3D view.
+
+        marker is None or (x, y, color, label); lights is a CarLights.
+        """
+        self.time = time
+        self.lights = lights
         self.draw_sky(screen)
         self.draw_ground(screen)
-        self.draw_light_pools(screen)
-        self.draw_headlight_beam(screen, car)
+        self.light_ground(screen, car, marker)
+        self.draw_reflections(screen)
         if marker:
             self.draw_marker_ring(screen, marker, time)
+        self.find_headlight_splash(car)
 
         # Everything that stands up off the road, sorted far to near.
         cam = self.camera
@@ -538,20 +713,22 @@ class Renderer:
                 continue
             items.append((dist + 30, self.draw_building, b))
         for lamp in self.lamps:
-            self.add_point_item(items, lamp[0], lamp[1], self.draw_lamp, lamp)
+            self.add_point_item(items, lamp.x, lamp.y, self.draw_lamp, lamp, LAMP_DISTANCE)
         for tree in self.trees:
-            self.add_point_item(items, tree[0], tree[1], self.draw_tree, tree)
+            self.add_point_item(items, tree[0], tree[1], self.draw_tree, tree, VIEW_DISTANCE)
         if marker:
-            self.add_point_item(items, marker[0], marker[1], self.draw_beacon, (marker, time))
+            self.add_point_item(items, marker[0], marker[1], self.draw_beacon, marker, VIEW_DISTANCE)
         items.append((math.hypot(car.x - cam.x, car.y - cam.y), self.draw_car, car))
 
         items.sort(key=lambda item: item[0], reverse=True)
         for _, draw_function, thing in items:
             draw_function(screen, thing)
 
-    def add_point_item(self, items, x, y, draw_function, thing):
+        screen.blit(self.vignette, (0, 0), special_flags=pygame.BLEND_RGB_MULT)
+
+    def add_point_item(self, items, x, y, draw_function, thing, max_distance):
         side, depth, _ = self.camera.to_camera(x, y)
-        if NEAR * 2 < depth < VIEW_DISTANCE and abs(side) < depth * self.view_slope + 120:
+        if NEAR * 2 < depth < max_distance and abs(side) < depth * self.view_slope + 120:
             items.append((math.hypot(side, depth), draw_function, thing))
 
     def draw_sky(self, screen):
@@ -564,11 +741,16 @@ class Renderer:
             screen.blit(self.panorama, (x, 0))
             x += width
 
+    # ------------------------------------------------------------------
+    # The road and its lighting
+    # ------------------------------------------------------------------
+
     def draw_ground(self, screen):
+        """Road, sidewalks, grass and markings, in their fully lit colors."""
         cam = self.camera
         screen.fill(self.road_color, (0, HORIZON_Y, self.w, self.h - HORIZON_Y))
-        for rect, color, outline in self.ground:
-            points = self.ground_points(rect)
+        for rect, color, outline, max_depth in self.ground:
+            points = self.ground_points(rect, max_depth)
             if points:
                 pygame.draw.polygon(screen, color, points)
                 if outline:
@@ -581,57 +763,165 @@ class Renderer:
             points = self.ground_points(rect)
             if points:
                 pygame.draw.polygon(screen, color, points)
-        screen.blit(self.ground_fog, (0, HORIZON_Y))
 
-    def ground_points(self, rect):
+    def ground_points(self, rect, max_depth=GROUND_DISTANCE):
         cam = self.camera
         corners = [cam.to_camera(x, y) for x, y in
                    ((rect.left, rect.top), (rect.right, rect.top),
                     (rect.right, rect.bottom), (rect.left, rect.bottom))]
         depths = [d for _, d, _ in corners]
-        if max(depths) < NEAR or min(depths) > GROUND_DISTANCE or self.off_to_one_side(corners):
+        if max(depths) < NEAR or min(depths) > max_depth or self.off_to_one_side(corners):
             return None
         return self.project_polygon(corners)
 
-    def draw_light_pools(self, screen):
-        """Puddles of warm light on the road under each streetlight."""
-        for x, y in self.lamps:
-            side, depth, _ = self.camera.to_camera(x, y)
-            if depth < 90 or depth > GROUND_DISTANCE or abs(side) > depth * self.view_slope + 200:
-                continue
-            w = 2 * FOCAL * POOL_RADIUS / depth
-            h = max(4, w * CAMERA_HEIGHT / depth)   # flattened, because we see it at an angle
-            self.add_light(screen, self.pool_glows, depth, self.project(side, depth, 0), w, h)
+    def light_ground(self, screen, car, marker):
+        """Build the light map for the road, then use it to light the road."""
+        lm = self.light_map
+        lm.blit(self.moonlight, (0, 0))
+        time = self.time
 
-    def draw_headlight_beam(self, screen, car):
-        """Cones of light on the road in front of the car."""
+        for lamp in self.lamps:
+            b = lamp.brightness(time)
+            if b > 0.5:
+                self.ground_glow(lm, self.lamp_glows[lamp.color]["pool"], lamp.px, lamp.py, POOL_RADIUS)
+        for x, y, color in self.shop_lights:
+            self.ground_glow(lm, self.colored_pool(color), x, y, 60)
+        if marker:
+            self.ground_glow(lm, self.colored_pool(marker[2]), marker[0], marker[1], 85)
+
+        fx, fy = car.direction()
+        lights = self.lights
+        # Red light on the road behind the car (much stronger when braking),
+        # or white when reversing.
+        behind_x, behind_y = car.x - fx * 42, car.y - fy * 42
+        if lights.reversing:
+            self.ground_glow(lm, [self.white_pool], behind_x, behind_y, 50)
+        elif lights.headlights > 0.1 or lights.brake > 0.05:
+            level = min(3, int(lights.brake * 3.99))
+            self.ground_glow(lm, [self.red_pools[level]], behind_x, behind_y, 40 + 25 * lights.brake)
+        if lights.headlights > 0.01:
+            self.draw_headlight_beam(lm, car, lights.headlights)
+
+        # Light the road: stretch the light map to full size, multiply the road
+        # by it, then add the distance haze.
+        pygame.transform.smoothscale(lm, self.light_map_full.get_size(), self.light_map_full)
+        screen.blit(self.light_map_full, (0, HORIZON_Y), special_flags=pygame.BLEND_RGB_MULT)
+        screen.blit(self.haze, (0, HORIZON_Y), special_flags=pygame.BLEND_RGB_ADD)
+
+    def colored_pool(self, color):
+        pools = self.colored_pools.get(color)
+        if pools is None:
+            pools = self.colored_pools[color] = glow_levels(64, shade(color, 0.5))
+        return pools
+
+    def ground_glow(self, target, levels, x, y, radius):
+        """Paint a soft circle of light on the road, centered on map point (x, y).
+
+        The circle is squashed to fit the road's perspective. Very close lights
+        are just stretched over the part of the screen they cover.
+        """
+        cam = self.camera
+        # Quick check first: skip lights that are far away, behind or off to the side.
+        center_side, center_depth, _ = cam.to_camera(x, y)
+        if (center_depth > GROUND_DISTANCE or center_depth < -radius
+                or abs(center_side) > center_depth * self.view_slope + radius * 1.5):
+            return
+        corners = [cam.to_camera(x + dx, y + dy) for dx, dy in
+                   ((-radius, -radius), (radius, -radius), (radius, radius), (-radius, radius))]
+        if max(d for _, d, _ in corners) < NEAR:
+            return
+        if self.off_to_one_side(corners):
+            return
+        points = self.project_polygon(corners)
+        if not points:
+            return
+        s = LIGHT_MAP_SCALE   # the light map is smaller than the screen
+        xs = [p[0] / s for p in points]
+        ys = [(p[1] - HORIZON_Y) / s for p in points]
+        area = pygame.Rect(int(min(xs)), int(min(ys)), int(max(xs) - min(xs)) + 1,
+                           int(max(ys) - min(ys)) + 1)
+        visible = area.clip(target.get_rect())
+        if visible.width < 2 or visible.height < 2:
+            return
+        level = min(len(levels) - 1, int(fog_amount(center_depth) * len(levels)))
+        glow = levels[level]
+        if area.width > target.get_width() * 1.3 or area.height > target.get_height() * 1.6:
+            # Very close light: stretching the whole glow would make a huge image,
+            # so only stretch the part of it that's actually on screen.
+            gw, gh = glow.get_size()
+            part = pygame.Rect(int((visible.x - area.x) * gw / area.width),
+                               int((visible.y - area.y) * gh / area.height),
+                               max(1, int(visible.width * gw / area.width)),
+                               max(1, int(visible.height * gh / area.height))).clip(glow.get_rect())
+            if part.width < 1 or part.height < 1:
+                return
+            image = pygame.transform.scale(glow.subsurface(part), visible.size)
+            target.blit(image, visible.topleft, special_flags=pygame.BLEND_RGB_ADD)
+            return
+        image = self.scaled(glow, area.width, area.height)
+        target.blit(image, image.get_rect(center=area.center), special_flags=pygame.BLEND_RGB_ADD)
+
+    def draw_headlight_beam(self, light_map, car, level):
+        """Two headlights' worth of light thrown onto the road ahead.
+
+        The beam is drawn as cones inside cones (brightest near the car), at a
+        small size, then smoothly stretched back up. Stretching blurs it, which
+        gives the soft edges real headlights have.
+        """
+        s = LIGHT_MAP_SCALE
         cam = self.camera
         fx, fy = car.direction()
         rx, ry = -fy, fx
         shapes = []
-        steps = 6
+        steps = 9
         for i in range(steps, 0, -1):          # biggest and dimmest first
             t = i / steps
-            reach = 26 + 280 * t
-            spread = 9 + 120 * t
-            corners = [(26, -9), (26, 9), (reach, spread), (reach, -spread)]
+            reach = 24 + HEADLIGHT_REACH * t
+            spread = 10 + HEADLIGHT_SPREAD * t ** 1.1
+            corners = [(24, -10), (24, 10), (reach, spread), (reach, -spread)]
             points = self.project_polygon([cam.to_camera(car.x + fx * a + rx * s,
                                                          car.y + fy * a + ry * s)
                                            for a, s in corners])
             if points:
-                shapes.append((points, shade(HEADLIGHT_COLOR, 1 - t + 1 / steps)))
+                # Like real low beams: strongest a little way ahead of the car,
+                # fading out towards the far end.
+                strength = 1.3 * level * (1 - t) ** 0.6 * min(1.0, 0.6 + t * 1.4)
+                shapes.append((points, shade(HEADLIGHT_LIGHT, strength)))
         if not shapes:
             return
-        xs = [p[0] for p in shapes[0][0]]
-        ys = [p[1] for p in shapes[0][0]]
-        area = pygame.Rect(int(min(xs)), int(min(ys)), int(max(xs) - min(xs)) + 2,
-                           int(max(ys) - min(ys)) + 2).clip(screen.get_rect())
-        if area.width <= 0 or area.height <= 0:
+        xs = [p[0] / s for p in shapes[0][0]]
+        ys = [(p[1] - HORIZON_Y) / s for p in shapes[0][0]]
+        area = pygame.Rect(int(min(xs)) - 4, int(min(ys)) - 4, int(max(xs) - min(xs)) + 8,
+                           int(max(ys) - min(ys)) + 8).clip(light_map.get_rect())
+        if area.width < 4 or area.height < 4:
             return
-        layer = pygame.Surface(area.size)
+        small = pygame.Surface((area.width // 2 + 1, area.height // 2 + 1))
         for points, color in shapes:
-            pygame.draw.polygon(layer, color, [(x - area.x, y - area.y) for x, y in points])
-        screen.blit(layer, area.topleft, special_flags=pygame.BLEND_RGB_ADD)
+            pygame.draw.polygon(small, color, [((x / s - area.x) / 2, ((y - HORIZON_Y) / s - area.y) / 2)
+                                               for x, y in points])
+        soft = pygame.transform.smoothscale(small, area.size)
+        light_map.blit(soft, area.topleft, special_flags=pygame.BLEND_RGB_ADD)
+        # A brighter spot where the two beams overlap, a little ahead of the car.
+        if level > 0.3:
+            self.ground_glow(light_map, self.headlight_hotspot,
+                             car.x + fx * 110, car.y + fy * 110, 85)
+
+    def draw_reflections(self, screen):
+        """Wet-road reflections: each streetlight shows as a soft streak on the road."""
+        cam = self.camera
+        slope = self.view_slope
+        for lamp in self.lamps:
+            side, depth, _ = cam.to_camera(lamp.hx, lamp.hy)
+            if depth < 60 or depth > REFLECTION_DISTANCE or abs(side) > depth * slope + 40:
+                continue
+            if lamp.brightness(self.time) < 0.5:
+                continue
+            x, base_y = self.project(side, depth, 0)
+            mirror_y = HORIZON_Y + FOCAL * (CAMERA_HEIGHT + LAMP_HEIGHT) / depth
+            length = (mirror_y - base_y) * 1.5
+            width = max(3, FOCAL * 14 / depth)
+            self.add_glow(screen, self.lamp_glows[lamp.color]["streak"], depth,
+                          (x, base_y + length * 0.55), width, length)
 
     def draw_marker_ring(self, screen, marker, time):
         """A glowing circle painted on the road at the pickup or delivery spot."""
@@ -647,6 +937,26 @@ class Renderer:
             if points:
                 pygame.draw.polygon(screen, color, points, width)
 
+    def find_headlight_splash(self, car):
+        """Find where the headlights hit a wall, if one is close in front."""
+        self.splash = None
+        level = self.lights.headlights
+        if level < 0.05:
+            return
+        fx, fy = car.direction()
+        ox, oy = car.x + fx * 25, car.y + fy * 25
+        best = None
+        for b in self.buildings:
+            r = b.rect
+            if abs(r.centerx - ox) > 600 or abs(r.centery - oy) > 600:
+                continue
+            t = ray_hits_rect(ox, oy, fx, fy, r)
+            if t is not None and t < HEADLIGHT_REACH and (best is None or t < best[1]):
+                best = (b, t)
+        if best:
+            b, t = best
+            self.splash = (b, ox + fx * t, oy + fy * t, level * (1 - t / HEADLIGHT_REACH))
+
     # ------------------------------------------------------------------
     # Things that stand up off the road
     # ------------------------------------------------------------------
@@ -655,6 +965,7 @@ class Renderer:
         cam = self.camera
         top = b.height
         cx, w = self.cx, self.w
+        time = self.time
         for wall in b.walls:
             # Only draw walls that face the camera.
             if (cam.x - wall.ax) * wall.nx + (cam.y - wall.ay) * wall.ny <= 0:
@@ -670,7 +981,7 @@ class Renderer:
                 continue
             pygame.draw.polygon(screen, lerp_color(wall.color, FOG_COLOR, haze), points)
 
-            # Bright line along the roof edge so the building's shape stands out.
+            # Faint line along the roof edge so the building's shape stands out.
             roof = self.project_segment((sa, da, top), (sb, db, top))
             if roof:
                 pygame.draw.line(screen, lerp_color(wall.edge, FOG_COLOR, haze), roof[0], roof[1], 2)
@@ -680,7 +991,7 @@ class Renderer:
             # Windows: work out where each one lands on the (slanted) wall.
             window_colors = {}
             ds, dd = sb - sa, db - da
-            for u0, u1, h0, h1, color in wall.windows:
+            for u0, u1, h0, h1, color, tv in wall.windows:
                 d0, d1 = da + dd * u0, da + dd * u1
                 if d0 < NEAR or d1 < NEAR:
                     continue
@@ -688,9 +999,14 @@ class Renderer:
                 x1 = cx + FOCAL * (sa + ds * u1) / d1
                 if (x0 < 0 and x1 < 0) or (x0 > w and x1 > w):
                     continue
-                c = window_colors.get(color)
-                if c is None:
-                    c = window_colors[color] = lerp_color(color, FOG_COLOR, haze * 0.85)
+                if tv is None:
+                    c = window_colors.get(color)
+                    if c is None:
+                        c = window_colors[color] = lerp_color(color, FOG_COLOR, haze * 0.85)
+                else:
+                    # A TV: the blue light flickers as the picture changes.
+                    flicker = 0.45 + 0.55 * abs(math.sin(time * 3.1 + tv) * math.sin(time * 7.3 + tv * 2))
+                    c = lerp_color(shade(color, flicker), FOG_COLOR, haze * 0.85)
                 bottom0 = HORIZON_Y + FOCAL * (CAMERA_HEIGHT - h0) / d0
                 top0 = HORIZON_Y + FOCAL * (CAMERA_HEIGHT - h1) / d0
                 bottom1 = HORIZON_Y + FOCAL * (CAMERA_HEIGHT - h0) / d1
@@ -698,36 +1014,56 @@ class Renderer:
                 if abs(bottom1 - bottom0) < 1.5 and abs(x1 - x0) < 14:
                     # Small or seen straight on: a plain rectangle looks the same
                     # and is much quicker to draw than a slanted shape.
-                    left = min(x0, x1)
-                    pygame.draw.rect(screen, c, (left, top0, max(1, abs(x1 - x0)),
+                    pygame.draw.rect(screen, c, (min(x0, x1), top0, max(1, abs(x1 - x0)),
                                                  max(1, bottom0 - top0)))
                 else:
                     pygame.draw.polygon(screen, c, [(x0, bottom0), (x1, bottom1),
                                                     (x1, top1), (x0, top0)])
 
-    def project_segment(self, p, q):
-        """Project a line, cutting off any part behind the camera."""
-        if p[1] < NEAR and q[1] < NEAR:
-            return None
-        if p[1] < NEAR or q[1] < NEAR:
-            if q[1] < NEAR:
-                p, q = q, p
-            t = (NEAR - p[1]) / (q[1] - p[1])
-            p = (p[0] + (q[0] - p[0]) * t, NEAR, p[2] + (q[2] - p[2]) * t)
-        return self.project(*p), self.project(*q)
+        if self.splash and self.splash[0] is b:
+            self.draw_splash(screen)
+
+    def draw_splash(self, screen):
+        """The patch of light where the headlights hit a wall."""
+        _, x, y, strength = self.splash
+        side, depth, _ = self.camera.to_camera(x, y)
+        if depth < NEAR * 2:
+            return
+        image = self.splash_glows[min(3, int(strength * 4))]
+        image = self.scaled(image, 2 * FOCAL * 75 / depth, 2 * FOCAL * 32 / depth)
+        center = self.project(side, depth, 13)
+        screen.blit(image, image.get_rect(center=center), special_flags=pygame.BLEND_RGB_ADD)
 
     def draw_lamp(self, screen, lamp):
-        side, depth, _ = self.camera.to_camera(*lamp)
-        haze = fog_amount(depth)
-        base = self.project(side, depth, 0)
-        top = self.project(side, depth, LAMP_HEIGHT)
-        width = max(1, int(FOCAL * 2.5 / depth))
-        pygame.draw.line(screen, lerp_color(LAMP_POST_COLOR, FOG_COLOR, haze), base, top, width)
-        size = 2 * FOCAL * 55 / depth
-        if size >= 6:
-            self.add_light(screen, self.halo_glows, depth, top, size, size)
-        radius = max(1, int(FOCAL * 3.5 / depth))
-        pygame.draw.circle(screen, lerp_color(LAMP_COLOR, FOG_COLOR, haze * 0.6), top, radius)
+        """A streetlight: a pole, an arm over the road and a glowing lamp."""
+        cam = self.camera
+        s0, d0, _ = cam.to_camera(lamp.x, lamp.y)
+        s1, d1, _ = cam.to_camera(lamp.hx, lamp.hy)
+        if d1 < NEAR * 2:
+            return
+        haze = fog_amount(d0)
+        post = lerp_color(LAMP_POST_COLOR, FOG_COLOR, haze)
+        base = self.project(s0, d0, 0)
+        pole_top = self.project(s0, d0, LAMP_HEIGHT + 4)
+        head = self.project(s1, d1, LAMP_HEIGHT)
+        width = max(1, int(FOCAL * 2.2 / d0))
+        pygame.draw.line(screen, post, base, pole_top, width)
+        pygame.draw.line(screen, post, pole_top, head, max(1, width - 1))
+
+        glows = self.lamp_glows[lamp.color]
+        on = lamp.brightness(self.time) > 0.5
+        if on:
+            size = 2 * FOCAL * 70 / d1
+            if size >= 8 and d1 < LAMP_HAZE_DISTANCE:
+                self.add_glow(screen, glows["wash"], d1, head, size, size)
+            core = 2 * FOCAL * 18 / d1
+            if core >= 4:
+                self.add_glow(screen, glows["core"], d1, head, core, core * 0.8)
+        bulb = lamp.color if on else (60, 50, 40)
+        radius = max(1, int(FOCAL * 3.5 / d1))
+        pygame.draw.ellipse(screen, lerp_color(bulb, FOG_COLOR, haze * 0.5),
+                            (head[0] - radius * 1.4, head[1] - radius * 0.5,
+                             radius * 2.8, radius * 1.2))
 
     def draw_tree(self, screen, tree):
         x, y, r, color = tree
@@ -741,12 +1077,12 @@ class Renderer:
         radius = max(1, int(FOCAL * r * 1.1 / depth))
         pygame.draw.circle(screen, lerp_color(color, FOG_COLOR, haze), crown, radius)
         highlight = (crown[0] - radius * 0.3, crown[1] - radius * 0.3)
-        pygame.draw.circle(screen, lerp_color(shade(color, 1.35), FOG_COLOR, haze),
+        pygame.draw.circle(screen, lerp_color(shade(color, 1.3), FOG_COLOR, haze),
                            highlight, max(1, radius // 2))
 
-    def draw_beacon(self, screen, item):
+    def draw_beacon(self, screen, marker):
         """A tall beam of light over the marker, visible from far away."""
-        (x, y, color, label), time = item
+        x, y, color, label = marker
         side, depth, _ = self.camera.to_camera(x, y)
         base = self.project(side, depth, 0)
         if depth > 80:
@@ -755,7 +1091,7 @@ class Renderer:
             if beam is None:
                 beam = self.beams[color] = make_beam(color)
             width = max(4, FOCAL * 30 / depth)
-            image = self.scaled(beam, ("beam", color), width, base[1] - top[1])
+            image = self.scaled(beam, width, base[1] - top[1])
             screen.blit(image, (base[0] - image.get_width() / 2, top[1]),
                         special_flags=pygame.BLEND_RGB_ADD)
         # Name tag floating above the marker.
@@ -768,23 +1104,49 @@ class Renderer:
             pygame.draw.rect(screen, color, box, border_radius=4)
             screen.blit(text, text.get_rect(center=box.center))
 
+    def light_on_car(self, car):
+        """How much light falls on the car: moonlight plus nearby streetlights."""
+        r, g, b = CAR_AMBIENT
+        reach = 190
+        for lamp in self.lamps:
+            dx, dy = lamp.hx - car.x, lamp.hy - car.y
+            if abs(dx) > reach or abs(dy) > reach:
+                continue
+            d = math.hypot(dx, dy)
+            if d < reach:
+                k = (1 - d / reach) ** 2 * 1.1 * lamp.brightness(self.time)
+                r += lamp.color[0] / 255 * k
+                g += lamp.color[1] / 255 * k
+                b += lamp.color[2] / 255 * k
+        return min(r, 1.4), min(g, 1.4), min(b, 1.4)
+
     def draw_car(self, screen, car):
         cam = self.camera
         fx, fy = car.direction()
         rx, ry = -fy, fx
         x0, y0 = car.x, car.y
+        lights = self.lights
 
         # Dark shadow under the car.
         shadow = [cam.to_camera(x0 + fx * a + rx * s, y0 + fy * a + ry * s)
                   for a, s in ((-28, -15), (28, -15), (28, 15), (-28, 15))]
         points = self.project_polygon(shadow)
         if points:
-            pygame.draw.polygon(screen, (8, 8, 12), points)
+            pygame.draw.polygon(screen, (4, 4, 7), points)
 
-        reversing = car.braking and car.speed < 0
-        colors = dict(CAR_COLORS)
-        colors["tail"] = TAIL_ON if car.braking else TAIL_OFF
-        colors["reverse"] = REVERSE_ON if reversing else REVERSE_OFF
+        # Paint colors, lit by the moon and any streetlights overhead.
+        lr, lg, lb = self.light_on_car(car)
+        colors = {key: (min(255, int(c[0] * lr)), min(255, int(c[1] * lg)), min(255, int(c[2] * lb)))
+                  for key, c in CAR_COLORS.items()}
+        # Lights glow on their own. Tail lights are dim while driving and
+        # bright when braking.
+        running = 1.0 if lights.headlights > 0.5 else 0.5
+        colors["tail"] = lerp_color(shade(TAIL_DIM, running), TAIL_BRIGHT, lights.brake)
+        colors["brake3"] = lerp_color(BRAKE3_OFF, BRAKE3_ON, lights.brake)
+        colors["reverse"] = REVERSE_ON if lights.reversing else REVERSE_OFF
+        colors["head"] = lerp_color((120, 120, 110), (255, 252, 230), lights.headlights)
+        colors["plate"] = (200, 200, 185) if lights.headlights > 0.5 else (90, 90, 85)
+
         cam_h = CAMERA_HEIGHT
         for face in self.car_faces:
             na, ns, nh = face.normal
@@ -798,15 +1160,29 @@ class Renderer:
                        for a, s, h in face.points]
             points = self.project_polygon(corners)
             if points:
-                pygame.draw.polygon(screen, shade(colors[face.color], face.brightness), points)
+                color = colors[face.color]
+                if face.color not in GLOWING_PARTS:
+                    color = shade(color, face.brightness)
+                pygame.draw.polygon(screen, color, points)
 
-        # Glowing tail lights when braking, white lights when reversing.
-        if car.braking:
-            glow = self.white_glow if reversing else self.small_glow
-            for s in (-9.25, 9.25):
-                side, depth, _ = cam.to_camera(x0 - fx * 26 + rx * s, y0 - fy * 26 + ry * s)
-                if depth > NEAR:
-                    size = FOCAL * 26 / depth
-                    image = self.scaled(glow, ("tail", id(glow)), size, size)
-                    screen.blit(image, image.get_rect(center=self.project(side, depth, 10.5)),
-                                special_flags=pygame.BLEND_RGB_ADD)
+        # Glow around the tail lights: soft while driving, big and bright when braking.
+        if lights.reversing:
+            glow, size = self.white_glow, 30
+        else:
+            strength = lights.brake + (0.3 if lights.headlights > 0.5 else 0.0)
+            if strength < 0.05:
+                return
+            glow = self.red_glows[min(3, int(strength * 3.99))]
+            size = 18 + 30 * lights.brake
+        for s in (-9.25, 9.25):
+            side, depth, _ = cam.to_camera(x0 - fx * 26 + rx * s, y0 - fy * 26 + ry * s)
+            if depth > NEAR:
+                image = self.scaled(glow, FOCAL * size / depth, FOCAL * size * 0.8 / depth)
+                screen.blit(image, image.get_rect(center=self.project(side, depth, 10.5)),
+                            special_flags=pygame.BLEND_RGB_ADD)
+        if lights.brake > 0.3:
+            side, depth, _ = cam.to_camera(x0 - fx * 25.5, y0 - fy * 25.5)
+            if depth > NEAR:
+                image = self.scaled(self.red_glows[2], FOCAL * 22 / depth, FOCAL * 9 / depth)
+                screen.blit(image, image.get_rect(center=self.project(side, depth, 16.3)),
+                            special_flags=pygame.BLEND_RGB_ADD)

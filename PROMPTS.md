@@ -65,3 +65,10 @@ Every prompt given to the AI (Claude Code) for this project, word for word and i
     Focus primarily on the camera, perspective, and graphics in this update. we are staying in python remember
 
     Before making changes, examine the existing code and figure out the best way to adapt it without breaking the project. Keep the existing work where possible, and make sure the new version is playable.
+
+### Version 4: night lighting
+
+17. Improve the nighttime visuals in Night Deliveries. Add realistic-looking headlights that illuminate the road in front of the player’s car and make the environment darker outside the illuminated areas.
+    Add streetlights along the roads, glowing windows on buildings, and subtle lighting effects. Make the headlights turn on automatically when the game starts. Also add working brake lights that become brighter when the player brakes.
+    I want the city to feel atmospheric and immersive, like driving through a city at 2 AM.
+    Keep everything in Python and Pygame. Preserve the existing camera and driving mechanics, and make sure the lighting works with the current perspective.

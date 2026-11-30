@@ -23,7 +23,7 @@ from collections import namedtuple
 
 import pygame
 
-from renderer3d import Renderer, make_glow
+from renderer3d import CarLights, Renderer, make_glow
 
 # ----------------------------------------------------------------------------
 # Settings
@@ -188,6 +188,22 @@ def draw_park(world, area, rng):
     return trees
 
 
+def sidewalk_lamp(block, side, fraction):
+    """A streetlight on the sidewalk along one side of a block.
+
+    Returns (x, y, dx, dy): where the pole stands, and the direction its arm
+    leans out over the road.
+    """
+    inset = 6   # distance from the curb
+    if side == "top":
+        return block.left + block.width * fraction, block.top + inset, 0, -1
+    if side == "bottom":
+        return block.left + block.width * fraction, block.bottom - inset, 0, 1
+    if side == "left":
+        return block.left + inset, block.top + block.height * fraction, -1, 0
+    return block.right - inset, block.top + block.height * fraction, 1, 0
+
+
 def build_city(seed=7):
     """Lay out the whole city.
 
@@ -223,17 +239,18 @@ def build_city(seed=7):
                                 CELL - ROAD_W, CELL - ROAD_W)
             pygame.draw.rect(world, SIDEWALK_COLOR, block)
             pygame.draw.rect(world, CURB_COLOR, block, 3)
-            ground.append((block, SIDEWALK_COLOR, CURB_COLOR))
+            # Ground pieces: (rectangle, color, outline color, mostly hidden under buildings?)
+            ground.append((block, SIDEWALK_COLOR, CURB_COLOR, False))
 
             inner = block.inflate(-SIDEWALK * 2, -SIDEWALK * 2)
             solids.append(inner)
             if rng.random() < 0.18:
                 trees += draw_park(world, inner, rng)
-                ground.append((inner, GRASS_COLOR, None))
+                ground.append((inner, GRASS_COLOR, None, False))
                 markings.append((pygame.Rect(inner.centerx - 8, inner.top, 16, inner.height), PATH_COLOR))
                 markings.append((pygame.Rect(inner.left, inner.centery - 8, inner.width, 16), PATH_COLOR))
             else:
-                ground.append((inner, ALLEY_COLOR, None))
+                ground.append((inner, ALLEY_COLOR, None, True))
                 # Buildings get taller towards the middle of the city (downtown).
                 middle = 1 - math.hypot(block.centerx - WORLD_W / 2,
                                         block.centery - WORLD_H / 2) / math.hypot(WORLD_W / 2, WORLD_H / 2)
@@ -241,17 +258,20 @@ def build_city(seed=7):
                     height = height_rng.randint(70, 150) + int(middle * 180)
                     buildings.append((rect, color, height))
 
-            # Streetlights on two opposite corners of each block.
-            lamps.append((block.left + 8, block.top + 8))
-            lamps.append((block.right - 8, block.bottom - 8))
+            # Streetlights along every side of the block, on the sidewalk, leaning
+            # out over the road. The two sides of each road get their lights at
+            # different spots, so they alternate down the street.
+            for side, fraction in (("top", 0.25), ("top", 0.75), ("bottom", 0.5),
+                                   ("left", 0.25), ("left", 0.75), ("right", 0.5)):
+                lamps.append(sidewalk_lamp(block, side, fraction))
 
     # Light from the streetlights, then the lamps themselves on top.
-    glow = make_glow(110, STREETLIGHT_GLOW)
-    for x, y in lamps:
+    glow = make_glow(80, STREETLIGHT_GLOW)
+    for x, y, _, _ in lamps:
         world.blit(glow, glow.get_rect(center=(x, y)), special_flags=pygame.BLEND_RGB_ADD)
-    for x, y in lamps:
-        pygame.draw.circle(world, (30, 30, 34), (x, y), 6)
-        pygame.draw.circle(world, (255, 230, 160), (x, y), 4)
+    for x, y, _, _ in lamps:
+        pygame.draw.circle(world, (30, 30, 34), (x, y), 5)
+        pygame.draw.circle(world, (255, 200, 120), (x, y), 3)
 
     return City(world, solids, ground, markings, buildings, trees, lamps,
                 ROAD_COLOR, SIDEWALK_COLOR)
@@ -479,6 +499,7 @@ class Game:
         ("A D / Left Right", "Steer"),
         ("1 / 2 / 3", "Choose a job"),
         ("X", "Cancel job"),
+        ("L", "Headlights on/off"),
         ("R", "Reset car"),
         ("H", "Hide this help"),
         ("Esc", "Quit"),
@@ -496,6 +517,11 @@ class Game:
         self.font = make_font(18)
         self.big_font = make_font(28, bold=True)
         self.show_help = True
+
+        # Car lights. The headlights switch on by themselves just after the start.
+        self.headlights_on = True
+        self.headlight_timer = 0.0   # seconds since the headlights were switched on
+        self.brake_level = 0.0       # 0 = brake lights dim, 1 = fully bright
 
         # Delivery missions
         self.rng = random.Random()
@@ -530,6 +556,10 @@ class Game:
                 self.show_message("You already have a job", "Finish it, or press X to cancel it")
         elif key == pygame.K_x and self.job is not None:
             self.cancel_job()
+        elif key == pygame.K_l:
+            self.headlights_on = not self.headlights_on
+            self.headlight_timer = 0.5   # skip the start-up wait, just flicker on
+            self.show_message("Headlights on" if self.headlights_on else "Headlights off")
 
     def update(self, dt, throttle, steer):
         self.car.update(dt, throttle, steer, self.solids)
@@ -537,6 +567,33 @@ class Game:
         self.message_time = max(0.0, self.message_time - dt)
         self.update_mission()
         self.renderer.camera.follow(self.car, dt, self.camera_blocked)
+
+        # Brake lights fade up quickly when braking and back down when you let go.
+        self.headlight_timer += dt
+        braking = self.car.braking and self.car.speed > 0
+        target = 1.0 if braking else 0.0
+        self.brake_level += (target - self.brake_level) * min(1.0, dt * 16)
+
+    def headlight_level(self):
+        """How bright the headlights are: 0 = off, 1 = fully on.
+
+        Right after they're switched on they flicker once, like real lamps
+        warming up, then fade up to full brightness.
+        """
+        if not self.headlights_on:
+            return 0.0
+        t = self.headlight_timer
+        if t < 0.6:
+            return 0.0
+        if t < 0.68:
+            return 0.8
+        if t < 0.8:
+            return 0.1
+        return min(1.0, 0.6 + (t - 0.8) * 2)
+
+    def car_lights(self):
+        reversing = self.car.braking and self.car.speed < 0
+        return CarLights(self.headlight_level(), self.brake_level, reversing)
 
     def camera_blocked(self, x, y):
         """Is this spot inside a building (or too far outside the city) for the camera?
@@ -554,7 +611,7 @@ class Game:
         if target is not None:
             label = ("DELIVER: " if self.has_package else "PICKUP: ") + target.name
             marker = (target.x, target.y, self.target_color(), label)
-        self.renderer.draw(screen, self.car, marker, self.time)
+        self.renderer.draw(screen, self.car, marker, self.time, self.car_lights())
 
         # ...then the flat information on top of it.
         self.draw_compass(screen)
