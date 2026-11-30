@@ -49,3 +49,19 @@ Every prompt given to the AI (Claude Code) for this project, word for word and i
     Keep the existing driving mechanics and city design intact. Make sure everything works with the current code rather than rebuilding the game from scratch.
 
     Also, add this prompt word for word to PROMPTS.md, run the game to check that everything works, and commit and push the changes to GitHub.
+
+### Version 3: third-person pseudo-3D view
+
+16. I want to make Night Deliveries look and feel more realistic. I don’t want the current top-down camera anymore.
+
+    Change the game to a third-person driving perspective, with the camera positioned behind the player’s car looking forward at the road, similar to a modern driving game.
+
+    Use Pygame and Python to create a pseudo-3D effect. The road should have perspective and extend toward a horizon, with buildings, sidewalks, streetlights, and other city details giving the environment depth.
+
+    Make the car visible from behind, positioned toward the bottom of the screen, and have the camera follow its movement.
+
+    Keep the nighttime atmosphere, with darker surroundings and visible streetlights. Improve the car’s appearance so it looks more like an actual vehicle rather than a simple shape.
+
+    Focus primarily on the camera, perspective, and graphics in this update. we are staying in python remember
+
+    Before making changes, examine the existing code and figure out the best way to adapt it without breaking the project. Keep the existing work where possible, and make sure the new version is playable.

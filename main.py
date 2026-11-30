@@ -1,10 +1,18 @@
 """
 Night Deliveries
 ================
-A simple 2D top-down driving game made with pygame.
+A driving game made with Python and pygame.
 
-You drive a car around a small city at night. Everything is drawn with
-basic pygame shapes, so there are no image or sound files to load.
+You drive a car around a small city at night, seen from a camera behind
+the car (a "pseudo-3D" view). Everything is drawn with basic pygame shapes,
+so there are no image or sound files to load.
+
+How the code is split up:
+  * main.py       - the game: city layout, car physics, delivery jobs, HUD
+  * renderer3d.py - draws the city in 3D from behind the car
+
+The game logic works on a flat 2D map (like looking down from above), and
+the renderer turns that map into the 3D view.
 
 Run it with:  python main.py
 """
@@ -14,6 +22,8 @@ import random
 from collections import namedtuple
 
 import pygame
+
+from renderer3d import Renderer, make_glow
 
 # ----------------------------------------------------------------------------
 # Settings
@@ -31,7 +41,6 @@ WORLD_H = ROWS * CELL + ROAD_W
 SIDEWALK = 16                   # width of the sidewalk around each block
 
 # Colors (R, G, B). Kept dark so it looks like night time.
-SKY = (6, 8, 16)
 ROAD_COLOR = (36, 38, 46)
 LANE_COLOR = (190, 160, 60)
 CROSSWALK_COLOR = (120, 122, 130)
@@ -45,9 +54,6 @@ ROOF_COLORS = [(44, 46, 66), (52, 44, 58), (40, 52, 60), (58, 54, 50), (36, 40, 
 WINDOW_LIT = [(255, 214, 120), (255, 236, 170), (180, 220, 255)]
 WINDOW_DARK = (24, 26, 38)
 STREETLIGHT_GLOW = (70, 58, 30)
-HEADLIGHT_GLOW = (95, 90, 65)
-BRAKE_GLOW = (90, 10, 10)
-CAR_COLOR = (220, 70, 60)
 TEXT_COLOR = (225, 225, 235)
 KEY_COLOR = (255, 200, 80)
 TITLE_COLOR = (255, 200, 80)
@@ -61,79 +67,47 @@ MINIMAP_SCALE = 0.07    # the minimap is the city shrunk to 7% of its size
 
 
 # ----------------------------------------------------------------------------
-# Lights
-# ----------------------------------------------------------------------------
-# Lights are drawn with "additive" blending: the light's color is added to
-# whatever is underneath, so black means "no light" and brighter colors
-# brighten the scene. That gives a cheap but nice night-time glow.
-
-def make_glow(radius, color):
-    """A round, soft light that is brightest in the middle."""
-    surf = pygame.Surface((radius * 2, radius * 2))
-    surf.fill((0, 0, 0))
-    for r in range(radius, 0, -2):
-        strength = (1 - r / radius) ** 2   # 0 at the edge, near 1 in the middle
-        shade = tuple(int(c * strength) for c in color)
-        pygame.draw.circle(surf, shade, (radius, radius), r)
-    return surf
-
-
-def make_headlight_cone(length, color):
-    """A cone of light pointing right.
-
-    The tip of the cone sits in the middle of the surface, so when the surface
-    is rotated the tip stays in place (at the front of the car).
-    """
-    surf = pygame.Surface((length * 2, length * 2))
-    surf.fill((0, 0, 0))
-    tip_x = tip_y = length
-    steps = 40
-    # Draw from the biggest (dimmest) cone down to the smallest (brightest),
-    # so the light fades out the further it reaches.
-    for i in range(steps, 0, -1):
-        t = i / steps
-        reach = length * t
-        spread = length * 0.42 * t + 10
-        shade = tuple(int(c * (1 - t)) for c in color)
-        pygame.draw.polygon(surf, shade, [
-            (tip_x, tip_y - 10),
-            (tip_x + reach, tip_y - spread),
-            (tip_x + reach, tip_y + spread),
-            (tip_x, tip_y + 10),
-        ])
-    return surf
-
-
-# ----------------------------------------------------------------------------
 # Building the city
 # ----------------------------------------------------------------------------
+# The city is laid out once at the start. It's drawn as a flat map image
+# (used for the minimap), and the same layout is also saved as lists of
+# shapes (buildings, lamps, trees, road markings) for the 3D renderer.
 
-def draw_lane_line(world, start, end, pos, horizontal):
+City = namedtuple("City", "image solids ground markings buildings trees lamps "
+                          "road_color sidewalk_color")
+
+
+def draw_lane_line(world, start, end, pos, horizontal, markings):
     """Dashed yellow line down the middle of one stretch of road."""
     dash, gap = 28, 22
     p = start
     while p + dash <= end:
         if horizontal:
-            rect = (p, pos - 2, dash, 4)
+            rect = pygame.Rect(p, pos - 2, dash, 4)
         else:
-            rect = (pos - 2, p, 4, dash)
+            rect = pygame.Rect(pos - 2, p, 4, dash)
         pygame.draw.rect(world, LANE_COLOR, rect)
+        markings.append((rect, LANE_COLOR))
         p += dash + gap
 
 
-def draw_crosswalks(world, ix, iy):
+def draw_crosswalks(world, ix, iy, markings):
     """Zebra stripes on each road leading into the intersection at (ix, iy)."""
     stripe, gap, depth = 8, 8, 18
+    stripes = []
     # Left and right of the intersection, across the road running sideways.
     for x in (ix - depth - 6, ix + ROAD_W + 6):
         if x >= 0 and x + depth <= WORLD_W:
             for y in range(iy + 10, iy + ROAD_W - 10, stripe + gap):
-                pygame.draw.rect(world, CROSSWALK_COLOR, (x, y, depth, stripe))
+                stripes.append(pygame.Rect(x, y, depth, stripe))
     # Above and below the intersection, across the road running up and down.
     for y in (iy - depth - 6, iy + ROAD_W + 6):
         if y >= 0 and y + depth <= WORLD_H:
             for x in range(ix + 10, ix + ROAD_W - 10, stripe + gap):
-                pygame.draw.rect(world, CROSSWALK_COLOR, (x, y, stripe, depth))
+                stripes.append(pygame.Rect(x, y, stripe, depth))
+    for rect in stripes:
+        pygame.draw.rect(world, CROSSWALK_COLOR, rect)
+        markings.append((rect, CROSSWALK_COLOR))
 
 
 def draw_window(world, x, y, size, rng):
@@ -168,24 +142,34 @@ def draw_building(world, rect, rng):
             y = rng.randint(inner.top + 4, max(inner.top + 4, inner.bottom - h - 4))
             pygame.draw.rect(world, (70, 72, 82), (x, y, w, h))
             pygame.draw.rect(world, (40, 42, 50), (x, y, w, h), 1)
+    return roof
 
 
 def draw_buildings(world, area, rng):
-    """Split a block into 1 to 4 buildings with narrow alleys between them."""
+    """Split a block into 1 to 4 buildings with narrow alleys between them.
+
+    Returns each building's (rectangle, color).
+    """
     cols = rng.choice([1, 2, 2])
     rows = rng.choice([1, 2, 2])
     gap = 10
     w = (area.width - gap * (cols - 1)) // cols
     h = (area.height - gap * (rows - 1)) // rows
     pygame.draw.rect(world, ALLEY_COLOR, area)
+    buildings = []
     for c in range(cols):
         for r in range(rows):
             rect = pygame.Rect(area.left + c * (w + gap), area.top + r * (h + gap), w, h)
-            draw_building(world, rect, rng)
+            buildings.append((rect, draw_building(world, rect, rng)))
+    return buildings
 
 
 def draw_park(world, area, rng):
-    """A small park: grass, two crossing footpaths and some trees."""
+    """A small park: grass, two crossing footpaths and some trees.
+
+    Returns the trees as (x, y, radius, color).
+    """
+    trees = []
     pygame.draw.rect(world, GRASS_COLOR, area)
     pygame.draw.rect(world, PATH_COLOR, (area.centerx - 8, area.top, 16, area.height))
     pygame.draw.rect(world, PATH_COLOR, (area.left, area.centery - 8, area.width, 16))
@@ -195,38 +179,42 @@ def draw_park(world, area, rng):
         y = rng.randint(area.top + r, area.bottom - r)
         if abs(x - area.centerx) < r + 10 or abs(y - area.centery) < r + 10:
             continue  # keep the paths clear
+        color = rng.choice(TREE_COLORS)
         pygame.draw.circle(world, (8, 30, 16), (x + 3, y + 3), r)       # shadow
-        pygame.draw.circle(world, rng.choice(TREE_COLORS), (x, y), r)   # leaves
+        pygame.draw.circle(world, color, (x, y), r)                     # leaves
         pygame.draw.circle(world, (30, 92, 50), (x - r // 3, y - r // 3), r // 3)
+        trees.append((x, y, r, color))
     pygame.draw.rect(world, (30, 70, 40), area, 3)  # hedge around the edge
+    return trees
 
 
 def build_city(seed=7):
-    """Draw the whole city once onto one big image.
+    """Lay out the whole city.
 
-    Returns that image and a list of rectangles the car can't drive through.
-    Using a fixed seed means the city looks the same every time you play.
+    Returns a City with the flat map image, the rectangles the car can't
+    drive through, and the shapes the 3D renderer needs. Using a fixed seed
+    means the city is the same every time you play.
     """
     rng = random.Random(seed)
+    height_rng = random.Random(seed + 1)   # separate, so the layout stays the same
     world = pygame.Surface((WORLD_W, WORLD_H)).convert()
     world.fill(ROAD_COLOR)   # start with all road, then add blocks on top
-    solids = []
-    lamps = []
+    solids, lamps, ground, markings, buildings, trees = [], [], [], [], [], []
 
     # Dashed center lines on every stretch of road between intersections.
     for j in range(ROWS + 1):
         for i in range(COLS):
             draw_lane_line(world, i * CELL + ROAD_W + 30, (i + 1) * CELL - 30,
-                           j * CELL + ROAD_W // 2, horizontal=True)
+                           j * CELL + ROAD_W // 2, True, markings)
     for i in range(COLS + 1):
         for j in range(ROWS):
             draw_lane_line(world, j * CELL + ROAD_W + 30, (j + 1) * CELL - 30,
-                           i * CELL + ROAD_W // 2, horizontal=False)
+                           i * CELL + ROAD_W // 2, False, markings)
 
     # Crosswalks around every intersection.
     for i in range(COLS + 1):
         for j in range(ROWS + 1):
-            draw_crosswalks(world, i * CELL, j * CELL)
+            draw_crosswalks(world, i * CELL, j * CELL, markings)
 
     # City blocks: a sidewalk all the way around, buildings or a park inside.
     for i in range(COLS):
@@ -235,13 +223,23 @@ def build_city(seed=7):
                                 CELL - ROAD_W, CELL - ROAD_W)
             pygame.draw.rect(world, SIDEWALK_COLOR, block)
             pygame.draw.rect(world, CURB_COLOR, block, 3)
+            ground.append((block, SIDEWALK_COLOR, CURB_COLOR))
 
             inner = block.inflate(-SIDEWALK * 2, -SIDEWALK * 2)
             solids.append(inner)
             if rng.random() < 0.18:
-                draw_park(world, inner, rng)
+                trees += draw_park(world, inner, rng)
+                ground.append((inner, GRASS_COLOR, None))
+                markings.append((pygame.Rect(inner.centerx - 8, inner.top, 16, inner.height), PATH_COLOR))
+                markings.append((pygame.Rect(inner.left, inner.centery - 8, inner.width, 16), PATH_COLOR))
             else:
-                draw_buildings(world, inner, rng)
+                ground.append((inner, ALLEY_COLOR, None))
+                # Buildings get taller towards the middle of the city (downtown).
+                middle = 1 - math.hypot(block.centerx - WORLD_W / 2,
+                                        block.centery - WORLD_H / 2) / math.hypot(WORLD_W / 2, WORLD_H / 2)
+                for rect, color in draw_buildings(world, inner, rng):
+                    height = height_rng.randint(70, 150) + int(middle * 180)
+                    buildings.append((rect, color, height))
 
             # Streetlights on two opposite corners of each block.
             lamps.append((block.left + 8, block.top + 8))
@@ -255,7 +253,8 @@ def build_city(seed=7):
         pygame.draw.circle(world, (30, 30, 34), (x, y), 6)
         pygame.draw.circle(world, (255, 230, 160), (x, y), 4)
 
-    return world, solids
+    return City(world, solids, ground, markings, buildings, trees, lamps,
+                ROAD_COLOR, SIDEWALK_COLOR)
 
 
 # ----------------------------------------------------------------------------
@@ -429,29 +428,6 @@ class Car:
                 self.speed = 0.0
 
 
-def make_car_sprite(braking):
-    """The car seen from above, pointing right (the front is on the right)."""
-    L, W = Car.LENGTH, Car.WIDTH
-    surf = pygame.Surface((L, W), pygame.SRCALPHA)
-    # Wheels
-    for x in (8, L - 17):
-        for y in (0, W - 4):
-            pygame.draw.rect(surf, (15, 15, 18), (x, y, 9, 4), border_radius=1)
-    # Body
-    pygame.draw.rect(surf, (90, 25, 22), (0, 2, L, W - 4), border_radius=7)
-    pygame.draw.rect(surf, CAR_COLOR, (1, 3, L - 2, W - 6), border_radius=7)
-    # Roof and windows
-    pygame.draw.rect(surf, (170, 50, 45), (14, 5, L - 32, W - 10), border_radius=3)
-    pygame.draw.rect(surf, (40, 60, 90), (L - 18, 5, 7, W - 10), border_radius=2)  # windshield
-    pygame.draw.rect(surf, (35, 50, 75), (7, 6, 6, W - 12), border_radius=2)       # rear window
-    # Headlights (front) and tail lights (back)
-    tail = (255, 70, 70) if braking else (140, 20, 20)
-    for y in (4, W - 8):
-        pygame.draw.rect(surf, (255, 250, 210), (L - 4, y, 3, 4))
-        pygame.draw.rect(surf, tail, (1, y, 3, 4))
-    return surf
-
-
 # ----------------------------------------------------------------------------
 # The game
 # ----------------------------------------------------------------------------
@@ -471,8 +447,29 @@ def read_controls(keys):
     return throttle, steer
 
 
+class CachedFont:
+    """A font that remembers text it has already drawn.
+
+    Turning text into an image is fairly slow, and most HUD text is the same
+    every frame, so each piece of text is only drawn once.
+    """
+
+    def __init__(self, size, bold=False):
+        self.font = pygame.font.SysFont("consolas,couriernew,arial", size, bold=bold)
+        self.cache = {}
+
+    def render(self, text, antialias, color):
+        key = (text, color)
+        image = self.cache.get(key)
+        if image is None:
+            if len(self.cache) > 300:
+                self.cache.clear()
+            image = self.cache[key] = self.font.render(text, antialias, color)
+        return image
+
+
 def make_font(size, bold=False):
-    return pygame.font.SysFont("consolas,couriernew,arial", size, bold=bold)
+    return CachedFont(size, bold)
 
 
 class Game:
@@ -488,18 +485,17 @@ class Game:
     ]
 
     def __init__(self):
-        self.world, self.solids = build_city()
+        city = build_city()
+        self.world, self.solids = city.image, city.solids
+        self.building_rects = [rect for rect, _, _ in city.buildings]
         # Start on a road, in the right-hand lane, facing right.
         self.car = Car(CELL + ROAD_W + 60, CELL + ROAD_W * 3 // 4, 0)
-        self.car_sprite = make_car_sprite(braking=False)
-        self.car_sprite_braking = make_car_sprite(braking=True)
-        self.headlights = make_headlight_cone(260, HEADLIGHT_GLOW)
-        self.brake_glow = make_glow(28, BRAKE_GLOW)
+        self.renderer = Renderer(city, SCREEN_W, SCREEN_H, WORLD_W, WORLD_H, ROOF_COLORS)
+        self.renderer.camera.follow(self.car, 0, self.camera_blocked, snap=True)
         self.title_font = make_font(38, bold=True)
         self.font = make_font(18)
         self.big_font = make_font(28, bold=True)
         self.show_help = True
-        self.camera = (0, 0)
 
         # Delivery missions
         self.rng = random.Random()
@@ -514,8 +510,6 @@ class Game:
         self.small_font = make_font(15)
         self.minimap = pygame.transform.smoothscale(
             self.world, (int(WORLD_W * MINIMAP_SCALE), int(WORLD_H * MINIMAP_SCALE)))
-        self.marker_glows = {color: make_glow(80, tuple(c // 3 for c in color))
-                             for color in (PICKUP_COLOR, DROPOFF_COLOR)}
         self.show_message("Choose a delivery job", "Press 1, 2 or 3 (jobs are listed top right)")
 
     JOB_KEYS = {
@@ -526,6 +520,7 @@ class Game:
     def handle_key(self, key):
         if key == pygame.K_r:
             self.car.reset()
+            self.renderer.camera.follow(self.car, 0, self.camera_blocked, snap=True)
         elif key == pygame.K_h:
             self.show_help = not self.show_help
         elif key in self.JOB_KEYS:
@@ -541,37 +536,28 @@ class Game:
         self.time += dt
         self.message_time = max(0.0, self.message_time - dt)
         self.update_mission()
-        # Keep the camera centered on the car, but don't show past the city edge.
-        cam_x = min(max(self.car.x - SCREEN_W / 2, 0), WORLD_W - SCREEN_W)
-        cam_y = min(max(self.car.y - SCREEN_H / 2, 0), WORLD_H - SCREEN_H)
-        self.camera = (int(cam_x), int(cam_y))
+        self.renderer.camera.follow(self.car, dt, self.camera_blocked)
+
+    def camera_blocked(self, x, y):
+        """Is this spot inside a building (or too far outside the city) for the camera?
+
+        Parks don't count: the camera floats above the trees there.
+        """
+        if not (-25 <= x <= WORLD_W + 25 and -25 <= y <= WORLD_H + 25):
+            return True
+        return any(rect.collidepoint(x, y) for rect in self.building_rects)
 
     def draw(self, screen):
-        cam_x, cam_y = self.camera
-        screen.fill(SKY)
-        screen.blit(self.world, (0, 0), pygame.Rect(cam_x, cam_y, SCREEN_W, SCREEN_H))
-        self.draw_world_marker(screen)
+        # The 3D view of the city, the car and the current marker...
+        marker = None
+        target = self.target()
+        if target is not None:
+            label = ("DELIVER: " if self.has_package else "PICKUP: ") + target.name
+            marker = (target.x, target.y, self.target_color(), label)
+        self.renderer.draw(screen, self.car, marker, self.time)
 
-        car = self.car
-        sx, sy = car.x - cam_x, car.y - cam_y
-        fx, fy = car.direction()
-
-        # Headlight beam in front of the car.
-        cone = pygame.transform.rotate(self.headlights, car.angle)
-        front = (sx + fx * car.LENGTH / 2, sy + fy * car.LENGTH / 2)
-        screen.blit(cone, cone.get_rect(center=front), special_flags=pygame.BLEND_RGB_ADD)
-
-        # Red glow behind the car when braking or reversing.
-        if car.braking:
-            back = (sx - fx * car.LENGTH / 2, sy - fy * car.LENGTH / 2)
-            screen.blit(self.brake_glow, self.brake_glow.get_rect(center=back),
-                        special_flags=pygame.BLEND_RGB_ADD)
-
-        sprite = self.car_sprite_braking if car.braking else self.car_sprite
-        sprite = pygame.transform.rotate(sprite, car.angle)
-        screen.blit(sprite, sprite.get_rect(center=(sx, sy)))
-
-        self.draw_target_arrow(screen)
+        # ...then the flat information on top of it.
+        self.draw_compass(screen)
         self.draw_hud(screen)
         self.draw_minimap(screen)
         self.draw_mission_panel(screen)
@@ -671,55 +657,41 @@ class Game:
     # Drawing the missions
     # ------------------------------------------------------------------
 
-    def draw_world_marker(self, screen):
-        """A glowing, pulsing circle on the road where the player must go."""
+    def draw_compass(self, screen):
+        """An arrow at the top of the screen pointing towards the marker.
+
+        Straight up means "straight ahead", down means "behind you".
+        """
         target = self.target()
         if target is None:
             return
-        cam_x, cam_y = self.camera
-        x, y = target.x - cam_x, target.y - cam_y
-        if not (-150 < x < SCREEN_W + 150 and -150 < y < SCREEN_H + 150):
-            return   # too far off screen to see
+        cam = self.renderer.camera
+        dx, dy = target.x - self.car.x, target.y - self.car.y
+        side = dx * cam.rx + dy * cam.ry        # how far to the right of the view
+        ahead = dx * cam.fx + dy * cam.fy       # how far in front of the view
+        angle = math.atan2(side, ahead)
+
+        cx, cy, radius = SCREEN_W // 2, 58, 36
+        backing = pygame.Surface((radius * 2, radius * 2), pygame.SRCALPHA)
+        pygame.draw.circle(backing, (0, 0, 0, 170), (radius, radius), radius)
+        screen.blit(backing, (cx - radius, cy - radius))
         color = self.target_color()
+        pygame.draw.circle(screen, color, (cx, cy), radius, 2)
 
-        glow = self.marker_glows[color]
-        screen.blit(glow, glow.get_rect(center=(x, y)), special_flags=pygame.BLEND_RGB_ADD)
-        fill = pygame.Surface((ARRIVE_RADIUS * 2, ARRIVE_RADIUS * 2), pygame.SRCALPHA)
-        pygame.draw.circle(fill, (*color, 60), (ARRIVE_RADIUS, ARRIVE_RADIUS), ARRIVE_RADIUS)
-        screen.blit(fill, fill.get_rect(center=(x, y)))
-        pulse = 3 * math.sin(self.time * 5)
-        pygame.draw.circle(screen, color, (x, y), ARRIVE_RADIUS + pulse, 3)
+        def point(a, length):
+            return cx + math.sin(a) * length, cy - math.cos(a) * length
 
-        label = ("DELIVER: " if self.has_package else "PICKUP: ") + target.name
-        text = self.small_font.render(label, True, (15, 15, 20))
-        box = text.get_rect(midbottom=(x, y - ARRIVE_RADIUS - 10)).inflate(12, 6)
-        pygame.draw.rect(screen, color, box, border_radius=4)
-        screen.blit(text, text.get_rect(center=box.center))
+        arrow = [point(angle, radius * 0.78), point(angle + 2.5, radius * 0.5),
+                 point(angle, radius * 0.15), point(angle - 2.5, radius * 0.5)]
+        pygame.draw.polygon(screen, color, arrow)
 
-    def draw_target_arrow(self, screen):
-        """When the marker is off screen, an arrow at the edge points to it."""
-        target = self.target()
-        if target is None:
-            return
-        cam_x, cam_y = self.camera
-        tx, ty = target.x - cam_x, target.y - cam_y
-        if 0 <= tx <= SCREEN_W and 0 <= ty <= SCREEN_H:
-            return
-        cx, cy = SCREEN_W / 2, SCREEN_H / 2
-        dx, dy = tx - cx, ty - cy
-        margin = 60
-        scale = min((cx - margin) / abs(dx) if dx else math.inf,
-                    (cy - margin) / abs(dy) if dy else math.inf)
-        ax, ay = cx + dx * scale, cy + dy * scale
-        a = math.atan2(dy, dx)
-        points = [(ax + math.cos(a) * 22, ay + math.sin(a) * 22),
-                  (ax + math.cos(a + 2.4) * 16, ay + math.sin(a + 2.4) * 16),
-                  (ax + math.cos(a - 2.4) * 16, ay + math.sin(a - 2.4) * 16)]
-        pygame.draw.polygon(screen, self.target_color(), points)
-        pygame.draw.polygon(screen, (15, 15, 20), points, 2)
         meters = self.distance_to_target() / 10
         text = self.small_font.render(f"{meters:.0f} m", True, TEXT_COLOR)
-        screen.blit(text, text.get_rect(center=(ax - math.cos(a) * 30, ay - math.sin(a) * 30)))
+        box = text.get_rect(midtop=(cx, cy + radius + 6)).inflate(10, 4)
+        panel = pygame.Surface(box.size, pygame.SRCALPHA)
+        panel.fill((0, 0, 0, 170))
+        screen.blit(panel, box)
+        screen.blit(text, text.get_rect(center=box.center))
 
     def draw_minimap(self, screen):
         """A small map of the whole city in the bottom-left corner."""
@@ -745,9 +717,14 @@ class Game:
             radius = 6 + 2 * math.sin(self.time * 5)
             pygame.draw.circle(screen, self.target_color(), to_map(target.x, target.y), radius)
 
-        car_pos = to_map(self.car.x, self.car.y)
-        pygame.draw.circle(screen, (255, 255, 255), car_pos, 4)
-        pygame.draw.circle(screen, (0, 0, 0), car_pos, 4, 1)
+        # The car is a white arrow pointing the way it's facing.
+        px, py = to_map(self.car.x, self.car.y)
+        fx, fy = self.car.direction()
+        arrow = [(px + fx * 8, py + fy * 8),
+                 (px - fx * 5 - fy * 5, py - fy * 5 + fx * 5),
+                 (px - fx * 5 + fy * 5, py - fy * 5 - fx * 5)]
+        pygame.draw.polygon(screen, (255, 255, 255), arrow)
+        pygame.draw.polygon(screen, (0, 0, 0), arrow, 1)
 
     def draw_mission_panel(self, screen):
         """Earnings, plus either the job list or the current job, top right."""
@@ -786,7 +763,7 @@ class Game:
             y += r.get_height() + 4
 
     def draw_message(self, screen):
-        """Pop-up message below the car, e.g. "Delivered! +$45"."""
+        """Pop-up message above the car, e.g. "Delivered! +$45"."""
         if self.message_time <= 0:
             return
         text, detail = self.message
@@ -796,7 +773,7 @@ class Game:
         width = max(p.get_width() for p in parts) + 40
         height = sum(p.get_height() + 6 for p in parts) + 18
         rect = pygame.Rect(0, 0, width, height)
-        rect.center = (SCREEN_W // 2, SCREEN_H // 2 + 120)
+        rect.center = (SCREEN_W // 2, SCREEN_H // 2 - 10)
         panel = pygame.Surface(rect.size, pygame.SRCALPHA)
         panel.fill((0, 0, 0, 190))
         screen.blit(panel, rect)
