@@ -31,11 +31,18 @@ Things that give off their own light (windows, lamps, tail lights) are drawn
 bright on purpose, and soft glows are ADDED on top of them. Distant things
 fade into a dark haze, and the corners of the screen are darkened a little
 (a "vignette") to make it feel like a camera at night.
+
+Driving effects
+---------------
+The car's body leans on its springs (it dips forwards when braking and leans
+out in corners), and the front wheels turn with the steering. When the tires
+skid they leave dark rubber marks on the road (drawn before the light map,
+so you only see them where there's light) and puffs of tire smoke.
 """
 
 import math
 import random
-from collections import namedtuple
+from collections import deque, namedtuple
 
 import pygame
 
@@ -69,6 +76,15 @@ HEADLIGHT_REACH = 400     # how far the headlights reach down the road
 HEADLIGHT_SPREAD = 150    # how wide the headlight beam gets at the far end
 BEACON_HEIGHT = 320       # height of the beam of light over a delivery marker
 MARKER_RADIUS = 45        # matches ARRIVE_RADIUS in main.py
+
+# ----------------------------------------------------------------------------
+# Driving effects
+# ----------------------------------------------------------------------------
+SKID_MARK_DISTANCE = 700  # skid marks further than this aren't drawn
+MAX_SKID_MARKS = 900      # the oldest marks disappear after this many
+SKID_MARK_WIDTH = 5
+MAX_SMOKE = 40            # most puffs of tire smoke at once
+BODY_PIVOT_HEIGHT = 8     # the car's body tilts around this height
 
 # How bright the lights are this frame (sent in by the game).
 CarLights = namedtuple("CarLights", "headlights brake reversing")
@@ -104,6 +120,9 @@ GLOWING_PARTS = {"tail", "brake3", "reverse", "head", "plate"}
 TAIL_DIM, TAIL_BRIGHT = (150, 20, 24), (255, 45, 45)
 BRAKE3_OFF, BRAKE3_ON = (50, 10, 12), (255, 50, 50)
 REVERSE_OFF, REVERSE_ON = (70, 70, 76), (240, 240, 255)
+SKID_COLOR = (30, 30, 34)        # rubber left on the road (before lighting)
+SMOKE_COLOR = (34, 34, 40)       # tire smoke in moonlight
+RED_SMOKE_COLOR = (66, 20, 22)   # tire smoke lit up by the brake lights
 
 
 # ----------------------------------------------------------------------------
@@ -436,11 +455,15 @@ FACE_BRIGHTNESS = {"top": 1.0, "back": 0.82, "front": 0.82, "left": 0.62, "right
 
 
 class Face:
-    def __init__(self, points, normal, color, brightness):
+    def __init__(self, points, normal, color, brightness, part="body", pivot=None):
         self.points = points
         self.normal = normal       # which way the face points (out of the car)
         self.color = color         # a key into CAR_COLORS, or a light
         self.brightness = brightness
+        # "body" (tilts on the springs), "front wheel" (turns with the
+        # steering, around `pivot`) or "rear wheel" (stays put).
+        self.part = part
+        self.pivot = pivot
 
 
 def face_normal(points, inside):
@@ -458,7 +481,7 @@ def face_normal(points, inside):
     return (nx / length, ny / length, nz / length)
 
 
-def car_box(a0, a1, s0, s1, h0, h1, colors, top=None):
+def car_box(a0, a1, s0, s1, h0, h1, colors, top=None, part="body", pivot=None):
     """Faces of a box (or a box that gets narrower at the top)."""
     ta0, ta1, ts0, ts1 = top if top else (a0, a1, s0, s1)
     b = [(a0, s0, h0), (a1, s0, h0), (a1, s1, h0), (a0, s1, h0)]
@@ -475,7 +498,8 @@ def car_box(a0, a1, s0, s1, h0, h1, colors, top=None):
     faces = []
     for name, points in sides.items():
         color = colors if isinstance(colors, str) else colors.get(name, colors["other"])
-        faces.append(Face(points, face_normal(points, inside), color, FACE_BRIGHTNESS[name]))
+        faces.append(Face(points, face_normal(points, inside), color, FACE_BRIGHTNESS[name],
+                          part, pivot))
     return faces
 
 
@@ -485,20 +509,22 @@ def decal(a, s0, s1, h0, h1, color, facing):
                 (facing, 0.0, 0.0), color, 1.0)
 
 
-def side_decal(s, a0, a1, h0, h1, color, facing):
+def side_decal(s, a0, a1, h0, h1, color, facing, part="body", pivot=None):
     """A flat detail on the left or right side of the car (wheel rims)."""
     return Face([(a0, s, h0), (a1, s, h0), (a1, s, h1), (a0, s, h1)],
-                (0.0, facing, 0.0), color, 1.0)
+                (0.0, facing, 0.0), color, 1.0, part, pivot)
 
 
 def build_car_model():
     """All the faces of the car, in the order they should be drawn."""
     faces = []
-    # Tires, with silver rims on the outside.
+    # Tires, with silver rims on the outside. The front ones turn with the steering.
     for a in (-16, 16):
+        part = "front wheel" if a > 0 else "rear wheel"
         for s0, s1, rim_s, facing in ((-14, -9, -14.05, -1), (9, 14, 14.05, 1)):
-            faces += car_box(a - 5, a + 5, s0, s1, 0, 10, "tire")
-            faces.append(side_decal(rim_s, a - 2.5, a + 2.5, 2.5, 7.5, "rim", facing))
+            pivot = (a, (s0 + s1) / 2)
+            faces += car_box(a - 5, a + 5, s0, s1, 0, 10, "tire", part=part, pivot=pivot)
+            faces.append(side_decal(rim_s, a - 2.5, a + 2.5, 2.5, 7.5, "rim", facing, part, pivot))
     # Lower body, then a slightly narrower "shoulder" on top of it.
     faces += car_box(-25, 25, -12.5, 12.5, 3, 12, "body")
     faces += car_box(-24.5, 24.5, -12.5, 12.5, 12, 15, "body", top=(-23, 23, -11.5, 11.5))
@@ -597,6 +623,18 @@ class Renderer:
         self.labels = {}
         self.scaled_cache = {}
         self.big_images = 0
+
+        # Driving effects: skid marks on the road and puffs of tire smoke.
+        self.skid_marks = deque(maxlen=MAX_SKID_MARKS)   # (x, y, corners, color)
+        self.skid_from = None      # where the back wheels were when the last mark was made
+        self.skid_colors = [lerp_color(self.road_color, SKID_COLOR, t) for t in (0.4, 0.6, 0.8)]
+        self.smoke = []            # each puff: [x, y, height, vx, vy, age, lifetime, size]
+        self.smoke_timer = 0.0
+        self.effects_rng = random.Random(5)
+        strengths = (0.3, 0.55, 0.8, 1.0)
+        self.smoke_glows = [make_glow(32, shade(SMOKE_COLOR, s)) for s in strengths]
+        self.red_smoke_glows = [make_glow(32, shade(RED_SMOKE_COLOR, s)) for s in strengths]
+        self.car_rear = (0.0, 0.0)
 
     # ------------------------------------------------------------------
     # Projection helpers
@@ -718,6 +756,10 @@ class Renderer:
             self.add_point_item(items, tree[0], tree[1], self.draw_tree, tree, VIEW_DISTANCE)
         if marker:
             self.add_point_item(items, marker[0], marker[1], self.draw_beacon, marker, VIEW_DISTANCE)
+        fx, fy = car.direction()
+        self.car_rear = (car.x - fx * 26, car.y - fy * 26)
+        for puff in self.smoke:
+            self.add_point_item(items, puff[0], puff[1], self.draw_smoke, puff, SKID_MARK_DISTANCE)
         items.append((math.hypot(car.x - cam.x, car.y - cam.y), self.draw_car, car))
 
         items.sort(key=lambda item: item[0], reverse=True)
@@ -763,6 +805,7 @@ class Renderer:
             points = self.ground_points(rect)
             if points:
                 pygame.draw.polygon(screen, color, points)
+        self.draw_skid_marks(screen)
 
     def ground_points(self, rect, max_depth=GROUND_DISTANCE):
         cam = self.camera
@@ -958,6 +1001,100 @@ class Renderer:
             self.splash = (b, ox + fx * t, oy + fy * t, level * (1 - t / HEADLIGHT_REACH))
 
     # ------------------------------------------------------------------
+    # Skid marks and tire smoke
+    # ------------------------------------------------------------------
+
+    def update_effects(self, car, dt):
+        """Leave skid marks and puff out tire smoke while the tires skid.
+
+        Called once per game update, after the car has moved.
+        """
+        fx, fy = car.direction()
+        rx, ry = -fy, fx
+        wheels = [(car.x - fx * 16 + rx * s, car.y - fy * 16 + ry * s) for s in (-11.5, 11.5)]
+
+        # Skid marks: a dark strip behind each back wheel, a short piece at a time.
+        if car.skid < 0.12:
+            self.skid_from = None            # stopped skidding: the marks end here
+        elif self.skid_from is None:
+            self.skid_from = wheels          # start a new pair of marks
+        else:
+            (ox, oy), (nx, ny) = self.skid_from[0], wheels[0]
+            moved = math.hypot(nx - ox, ny - oy)
+            if moved > 80:
+                self.skid_from = wheels      # the car jumped (it was reset), don't join up
+            elif moved >= 9:
+                color = self.skid_colors[min(2, int(car.skid * 3))]
+                for (x0, y0), (x1, y1) in zip(self.skid_from, wheels):
+                    self.add_skid_mark(x0, y0, x1, y1, color)
+                self.skid_from = wheels
+
+        # Tire smoke: puffs from the back wheels while they skid hard.
+        rng = self.effects_rng
+        if car.skid > 0.35 and abs(car.speed) > 30:
+            self.smoke_timer += dt * 28 * car.skid
+            while self.smoke_timer >= 1:
+                self.smoke_timer -= 1
+                x, y = rng.choice(wheels)
+                self.smoke.append([x, y, 5.0,
+                                   car.vx * 0.3 + rng.uniform(-20, 20),
+                                   car.vy * 0.3 + rng.uniform(-20, 20),
+                                   0.0, rng.uniform(0.9, 1.4), rng.uniform(7, 10)])
+        else:
+            self.smoke_timer = 0.0
+        drag = 0.25 ** dt
+        for puff in self.smoke:
+            puff[0] += puff[3] * dt
+            puff[1] += puff[4] * dt
+            puff[2] += 10 * dt               # smoke drifts slowly upwards
+            puff[3] *= drag
+            puff[4] *= drag
+            puff[5] += dt
+        self.smoke = [puff for puff in self.smoke if puff[5] < puff[6]][-MAX_SMOKE:]
+
+    def add_skid_mark(self, x0, y0, x1, y1, color):
+        """One short strip of rubber on the road, from (x0, y0) to (x1, y1)."""
+        length = math.hypot(x1 - x0, y1 - y0) or 1
+        nx = -(y1 - y0) / length * SKID_MARK_WIDTH / 2
+        ny = (x1 - x0) / length * SKID_MARK_WIDTH / 2
+        corners = [(x0 + nx, y0 + ny), (x1 + nx, y1 + ny), (x1 - nx, y1 - ny), (x0 - nx, y0 - ny)]
+        self.skid_marks.append(((x0 + x1) / 2, (y0 + y1) / 2, corners, color))
+
+    def draw_skid_marks(self, screen):
+        """Skid marks are drawn with the road, before the lighting, so (just
+        like the road) they only show up where light falls on them."""
+        cam = self.camera
+        slope = self.view_slope
+        for mx, my, corners, color in self.skid_marks:
+            side, depth, _ = cam.to_camera(mx, my)
+            # (Closer than 60 is below the bottom of the screen.)
+            if depth < 60 or depth > SKID_MARK_DISTANCE or abs(side) > depth * slope + 20:
+                continue
+            points = self.project_polygon([cam.to_camera(x, y) for x, y in corners])
+            if points:
+                pygame.draw.polygon(screen, color, points)
+
+    def draw_smoke(self, screen, puff):
+        """A soft puff of tire smoke. Close behind the car, the brake lights
+        light it up red."""
+        x, y, h, _, _, age, life, size = puff
+        side, depth, _ = self.camera.to_camera(x, y)
+        t = age / life
+        # Puffs fade as they get old, and also as the camera drives through
+        # them (otherwise one would suddenly fill the whole screen).
+        strength = (1 - t) ** 1.5 * min(1.0, (depth - 20) / 80)
+        if strength < 0.06:
+            return
+        radius = size * (1 + 2.5 * t)          # it spreads out as it fades
+        glows = self.smoke_glows
+        if self.lights.brake > 0.4 and math.hypot(x - self.car_rear[0], y - self.car_rear[1]) < 70:
+            glows = self.red_smoke_glows
+        image = self.scaled(glows[min(3, int(strength * 4))],
+                            FOCAL * radius * 2 / depth, FOCAL * radius * 1.7 / depth)
+        screen.blit(image, image.get_rect(center=self.project(side, depth, h + radius * 0.5)),
+                    special_flags=pygame.BLEND_RGB_ADD)
+
+    # ------------------------------------------------------------------
     # Things that stand up off the road
     # ------------------------------------------------------------------
 
@@ -1147,17 +1284,44 @@ class Renderer:
         colors["head"] = lerp_color((120, 120, 110), (255, 252, 230), lights.headlights)
         colors["plate"] = (200, 200, 185) if lights.headlights > 0.5 else (90, 90, 85)
 
+        # The body sits on springs: it tips forwards when braking, backwards
+        # when accelerating and leans out in corners. The front wheels turn
+        # with the steering.
+        pitch, roll = math.radians(car.pitch), math.radians(car.roll)
+        cp, sp = math.cos(pitch), math.sin(pitch)
+        cr, sr = math.cos(roll), math.sin(roll)
+        steer = math.radians(car.wheel_angle)
+        cw, sw = math.cos(steer), math.sin(steer)
+
+        def tilt(a, s, h, pivot=BODY_PIVOT_HEIGHT):
+            """Lean a point on the body sideways (roll), then forwards (pitch)."""
+            h -= pivot
+            s, h = s * cr + h * sr, h * cr - s * sr
+            a, h = a * cp + h * sp, h * cp - a * sp
+            return a, s, h + pivot
+
         cam_h = CAMERA_HEIGHT
         for face in self.car_faces:
-            na, ns, nh = face.normal
+            if face.part == "body":
+                face_points = [tilt(a, s, h) for a, s, h in face.points]
+                na, ns, nh = tilt(*face.normal, pivot=0)
+            elif face.part == "front wheel":
+                pa, ps = face.pivot      # turn around the middle of the wheel
+                face_points = [(pa + (a - pa) * cw + (s - ps) * sw,
+                                ps - (a - pa) * sw + (s - ps) * cw, h) for a, s, h in face.points]
+                na, ns, nh = face.normal
+                na, ns = na * cw + ns * sw, ns * cw - na * sw
+            else:
+                face_points = face.points
+                na, ns, nh = face.normal
             nx, ny = fx * na + rx * ns, fy * na + ry * ns
-            a, s, h = face.points[0]
+            a, s, h = face_points[0]
             px, py = x0 + fx * a + rx * s, y0 + fy * a + ry * s
             # Skip faces pointing away from the camera.
             if nx * (cam.x - px) + ny * (cam.y - py) + nh * (cam_h - h) <= 0:
                 continue
             corners = [cam.to_camera(x0 + fx * a + rx * s, y0 + fy * a + ry * s, h)
-                       for a, s, h in face.points]
+                       for a, s, h in face_points]
             points = self.project_polygon(corners)
             if points:
                 color = colors[face.color]
@@ -1175,14 +1339,16 @@ class Renderer:
             glow = self.red_glows[min(3, int(strength * 3.99))]
             size = 18 + 30 * lights.brake
         for s in (-9.25, 9.25):
-            side, depth, _ = cam.to_camera(x0 - fx * 26 + rx * s, y0 - fy * 26 + ry * s)
+            a, s, h = tilt(-26, s, 10.5)     # the lights tilt with the body
+            side, depth, _ = cam.to_camera(x0 + fx * a + rx * s, y0 + fy * a + ry * s)
             if depth > NEAR:
                 image = self.scaled(glow, FOCAL * size / depth, FOCAL * size * 0.8 / depth)
-                screen.blit(image, image.get_rect(center=self.project(side, depth, 10.5)),
+                screen.blit(image, image.get_rect(center=self.project(side, depth, h)),
                             special_flags=pygame.BLEND_RGB_ADD)
         if lights.brake > 0.3:
-            side, depth, _ = cam.to_camera(x0 - fx * 25.5, y0 - fy * 25.5)
+            a, s, h = tilt(-25.5, 0, 16.3)
+            side, depth, _ = cam.to_camera(x0 + fx * a + rx * s, y0 + fy * a + ry * s)
             if depth > NEAR:
                 image = self.scaled(self.red_glows[2], FOCAL * 22 / depth, FOCAL * 9 / depth)
-                screen.blit(image, image.get_rect(center=self.project(side, depth, 16.3)),
+                screen.blit(image, image.get_rect(center=self.project(side, depth, h)),
                             special_flags=pygame.BLEND_RGB_ADD)

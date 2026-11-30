@@ -9,7 +9,8 @@ so there are no image or sound files to load.
 
 How the code is split up:
   * main.py       - the game: city layout, car physics, delivery jobs, HUD
-  * renderer3d.py - draws the city in 3D from behind the car
+  * renderer3d.py - draws the city in 3D from behind the car, plus the
+                    lighting, skid marks and tire smoke
 
 The game logic works on a flat 2D map (like looking down from above), and
 the renderer turns that map into the 3D view.
@@ -348,19 +349,66 @@ def make_job_offers(rng, count=3):
 # ----------------------------------------------------------------------------
 # The player's car
 # ----------------------------------------------------------------------------
+# The driving physics is a simple version of how a real car behaves:
+#
+#   * Momentum. The car has a velocity (vx, vy) that is separate from the way
+#     it's pointing. Steering changes where the car POINTS straight away, but
+#     the tires need a moment to change where it's GOING. That's what makes
+#     it feel heavy.
+#   * The engine pushes hardest when pulling away, and its push fades as the
+#     car speeds up. Air drag and rolling resistance slow the car down, so
+#     the speed builds up and dies away smoothly.
+#   * The tires stop the car sliding sideways, but only up to a limit (their
+#     "grip"). Turn sharply at speed and the back of the car slides out a
+#     little (a drift) until the tires catch it again.
+#   * Steering works like real front wheels: how fast the car turns depends
+#     on its speed and how far the wheels are turned. At high speed the
+#     wheels can't be turned as far, so the car is steadier and less twitchy.
+#   * Braking moves the car's weight onto the front wheels (it turns in more
+#     sharply and the back gets lighter), accelerating moves it to the back
+#     (it turns a little wider).
+#   * The pedals and the steering wheel move smoothly rather than instantly,
+#     and the body leans on its springs (the renderer draws that).
+
+def move_towards(value, target, step):
+    """Move value towards target by at most step."""
+    if value < target:
+        return min(target, value + step)
+    return max(target, value - step)
+
 
 class Car:
     LENGTH = 50
     WIDTH = 26
+    WHEELBASE = 32              # distance between the front and back wheels
 
-    # Driving feel. Speeds are in pixels per second.
-    ACCELERATION = 260
-    BRAKING = 560
-    REVERSE_ACCELERATION = 170
+    # Engine and brakes. Speeds are in pixels per second, and accelerations
+    # (how quickly the speed changes) are in pixels per second, per second.
+    ENGINE = 250                # the engine's push when pulling away...
+    ENGINE_FADE = 505           # ...which fades away towards this speed
     MAX_SPEED = 420
+    REVERSE_ENGINE = 160
     MAX_REVERSE_SPEED = 150
-    FRICTION = 150        # how quickly the car rolls to a stop on its own
-    TURN_SPEED = 160      # degrees per second when moving fast enough
+    BRAKING = 330               # brake pedal pressed all the way
+    HANDBRAKE = 120             # the handbrake locks the back wheels
+    ENGINE_BRAKING = 45         # slowing down when you lift off the gas
+    ROLLING_RESISTANCE = 25     # tires rolling on the road
+    AIR_DRAG = 0.0003           # air resistance, which grows with speed squared
+    REVERSE_DELAY = 0.25        # seconds stopped with the brake held before reversing
+
+    # Steering
+    MAX_STEER = 32              # how far the front wheels turn (degrees) at low speed
+    STEER_FADE = 210            # at this speed they only turn half as far
+    STEER_RATE = 3.5            # how fast the steering wheel turns (full lock in about 0.3 s)
+    STEER_RETURN = 6.0          # how fast it straightens up when you let go
+
+    # Tires
+    GRIP = 560                  # the most sideways push the tires can give
+    CORNERING_STIFFNESS = 5700  # how strongly they fight a small sideways slide
+
+    # Body lean (the body sits on springs)
+    SPRING = 90                 # how stiff the springs are
+    DAMPING = 9                 # how quickly the bouncing dies down
 
     def __init__(self, x, y, angle=0.0):
         self.start = (x, y, angle)
@@ -368,8 +416,45 @@ class Car:
 
     def reset(self):
         self.x, self.y, self.angle = self.start
-        self.speed = 0.0        # positive = forwards, negative = backwards
-        self.braking = False
+        self.vx = self.vy = 0.0     # velocity: the way the car is actually moving
+        self.gear = "D"             # "D" = drive, "R" = reverse
+        self.gas = 0.0              # how far the gas pedal is pressed (0 to 1)
+        self.brake = 0.0            # how far the brake pedal is pressed (0 to 1)
+        self.steering = 0.0         # steering wheel: 1 = full left, -1 = full right
+        self.wheel_angle = 0.0      # how far the front wheels are turned, in degrees
+        self.stopped_time = 0.0     # time spent stopped with the brake held
+        self.acceleration = 0.0     # change in forward speed (for the body lean)
+        self.side_force = 0.0       # sideways push from the tires (for the body lean)
+        self.sliding = False        # True while the tires have lost grip
+        self.skid = 0.0             # how hard the tires are skidding: 0 to 1
+        self.pitch = self.pitch_speed = 0.0   # body tipping forwards (degrees, + = nose down)
+        self.roll = self.roll_speed = 0.0     # body leaning sideways (degrees, + = to the right)
+
+    @property
+    def speed(self):
+        """Speed in the direction the car points (negative = going backwards)."""
+        fx, fy = self.direction()
+        return self.vx * fx + self.vy * fy
+
+    @property
+    def braking(self):
+        """True while the brake pedal is pressed (the brake lights are on)."""
+        return self.brake > 0.05
+
+    @property
+    def reversing(self):
+        """True while in reverse gear (the reverse lights are on)."""
+        return self.gear == "R"
+
+    @property
+    def slip_angle(self):
+        """Angle between where the car points and where it's going, in degrees."""
+        fx, fy = self.direction()
+        forward = self.vx * fx + self.vy * fy
+        sideways = self.vx * -fy + self.vy * fx
+        if abs(forward) + abs(sideways) < 1:
+            return 0.0
+        return math.degrees(math.atan2(sideways, abs(forward)))
 
     def direction(self, angle=None):
         """Unit vector the car is facing. Angle 0 is right, 90 is up."""
@@ -397,55 +482,176 @@ class Car:
                     return True
         return False
 
-    def update(self, dt, throttle, steer, solids):
+    def update(self, dt, throttle, steer, solids, handbrake=False):
         """Move the car for one frame.
 
-        throttle: 1 = gas, -1 = brake / reverse, 0 = nothing
-        steer:    1 = left, -1 = right, 0 = straight
+        throttle:  1 = gas, -1 = brake / reverse, 0 = nothing
+        steer:     1 = left, -1 = right, 0 = straight
+        handbrake: True while the handbrake is held
+
+        A long frame is split into shorter steps, so the car drives the same
+        whatever the frame rate is.
         """
-        # --- Speed ---
-        self.braking = throttle < 0
-        if throttle > 0:
-            # Pressing gas while rolling backwards brakes first.
-            rate = self.BRAKING if self.speed < 0 else self.ACCELERATION
-            self.speed += rate * dt
-        elif throttle < 0:
-            rate = self.BRAKING if self.speed > 0 else self.REVERSE_ACCELERATION
-            self.speed -= rate * dt
-        elif self.speed > 0:
-            self.speed = max(0.0, self.speed - self.FRICTION * dt)
-        else:
-            self.speed = min(0.0, self.speed + self.FRICTION * dt)
-        self.speed = max(-self.MAX_REVERSE_SPEED, min(self.MAX_SPEED, self.speed))
+        if dt <= 0:
+            return
+        steps = max(1, int(dt * 60 + 0.5))
+        for _ in range(steps):
+            self.step(dt / steps, throttle, steer, solids, handbrake)
 
-        # --- Steering ---
-        # A real car can't turn on the spot, so steering gets stronger as the
-        # car speeds up. When reversing, the steering is flipped, like a real car.
-        if steer:
-            grip = min(1.0, abs(self.speed) / 140)
-            if self.speed < 0:
-                grip = -grip
-            new_angle = (self.angle + steer * self.TURN_SPEED * grip * dt) % 360
-            if not self.collides(self.x, self.y, new_angle, solids):
-                self.angle = new_angle
-
-        # --- Movement and crashes ---
+    def step(self, dt, throttle, steer, solids, handbrake):
         fx, fy = self.direction()
-        dx, dy = fx * self.speed * dt, fy * self.speed * dt
+        sx, sy = -fy, fx                          # points out of the car's right side
+        # Split the car's movement into a forwards part and a sideways part.
+        forward = self.vx * fx + self.vy * fy
+        sideways = self.vx * sx + self.vy * sy    # + = sliding to the right
+
+        self.change_gear(dt, throttle, forward)
+        self.move_controls(dt, throttle, steer, forward)
+
+        # --- Engine, brakes and drag change the forward speed ---
+        before = forward
+        if self.gear == "D":
+            fade = max(0.0, 1 - (max(forward, 0.0) / self.ENGINE_FADE) ** 2)
+            forward += self.ENGINE * self.gas * fade * dt
+        else:
+            fade = max(0.0, 1 - (min(forward, 0.0) / self.MAX_REVERSE_SPEED) ** 2)
+            forward -= self.REVERSE_ENGINE * self.gas * fade * dt
+        slowing = (self.BRAKING * self.brake + self.ENGINE_BRAKING * (1 - self.gas)
+                   + self.ROLLING_RESISTANCE + self.AIR_DRAG * forward * forward)
+        if handbrake:
+            slowing += self.HANDBRAKE
+        # Slowing down can stop the car, but never push it the other way.
+        if forward > 0:
+            forward = max(0.0, forward - slowing * dt)
+        else:
+            forward = min(0.0, forward + slowing * dt)
+        forward = max(-self.MAX_REVERSE_SPEED, min(self.MAX_SPEED, forward))
+        self.acceleration = (forward - before) / dt
+
+        # --- Steering turns the car ---
+        # Like real front wheels: the car turns faster the faster it goes, but
+        # at high speed the wheels can't be turned as far. Going backwards
+        # turns the car the other way, just like a real car.
+        max_angle = self.MAX_STEER / (1 + (forward / self.STEER_FADE) ** 2)
+        self.wheel_angle = self.steering * max_angle
+        turn = forward * math.tan(math.radians(self.wheel_angle)) / self.WHEELBASE
+        if self.gear == "D":
+            # Braking puts weight on the front wheels, so they bite harder;
+            # accelerating takes weight off them, so the car turns a bit wider.
+            turn *= 1 + 0.2 * self.brake - 0.1 * self.gas
+        if handbrake:
+            turn *= 1.3     # the locked back wheels let the tail swing round
+        new_angle = (self.angle + math.degrees(turn * dt)) % 360
+        if not self.collides(self.x, self.y, new_angle, solids):
+            self.angle = new_angle
+
+        # The car has turned, but its momentum hasn't: it's still moving the
+        # way it was going. Split the movement up again for the new direction.
+        vx, vy = fx * forward + sx * sideways, fy * forward + sy * sideways
+        fx, fy = self.direction()
+        sx, sy = -fy, fx
+        forward = vx * fx + vy * fy
+        sideways = vx * sx + vy * sy
+
+        # --- The tires stop the sideways slide, up to the limit of their grip ---
+        grip = self.GRIP
+        if self.gear == "D":
+            # Braking makes the back of the car light, and a spinning back
+            # wheel grips less, so both let the tail slide out more easily.
+            grip *= (1 - 0.3 * self.brake) * (1 - 0.1 * self.gas)
+        if handbrake:
+            grip *= 0.4
+        speed = math.hypot(forward, sideways)
+        stiffness = self.CORNERING_STIFFNESS / max(speed, 30.0)
+        wanted = sideways * (1 - math.exp(-stiffness * dt))   # with perfect grip
+        limit = grip * dt
+        self.sliding = abs(wanted) > limit
+        change = max(-limit, min(limit, wanted))
+        sideways -= change
+        self.side_force = -change / dt
+        self.vx = fx * forward + sx * sideways
+        self.vy = fy * forward + sy * sideways
+
+        # How hard the tires are skidding (for skid marks and tire smoke).
+        skid = 0.0
+        if self.sliding:
+            skid = (abs(sideways) - 12) / 70
+        if handbrake and abs(forward) > 40:
+            skid = max(skid, abs(forward) / 220)
+        if self.brake > 0.9 and forward > 230:        # very hard braking at speed
+            skid = max(skid, (forward - 230) / 500)
+        self.skid = max(0.0, min(1.0, skid))
+
+        self.lean_body(dt)
+        self.move(dt, solids)
+
+    def change_gear(self, dt, throttle, forward):
+        """A simple automatic gearbox: D (drive) or R (reverse).
+
+        Holding the brake while stopped shifts into reverse after a short
+        pause (so it's easy to stop exactly where you want), and pressing the
+        gas while stopped shifts back into drive.
+        """
+        stopped = abs(forward) < 8
+        if self.gear == "D" and throttle < 0 and stopped:
+            self.stopped_time += dt
+            if self.stopped_time >= self.REVERSE_DELAY:
+                self.gear = "R"
+                self.gas = self.brake = 0.0
+        else:
+            self.stopped_time = 0.0
+            if self.gear == "R" and throttle > 0 and stopped:
+                self.gear = "D"
+                self.gas = self.brake = 0.0
+
+    def move_controls(self, dt, throttle, steer, forward):
+        """The pedals and the steering wheel move smoothly, not instantly."""
+        # In reverse, S is the "gas" and W is the brake.
+        go = throttle > 0 if self.gear == "D" else throttle < 0
+        stop = throttle < 0 if self.gear == "D" else throttle > 0
+        self.gas = move_towards(self.gas, 1.0 if go else 0.0, (3.5 if go else 8.0) * dt)
+        self.brake = move_towards(self.brake, 1.0 if stop else 0.0, (7.0 if stop else 10.0) * dt)
+
+        # The steering wheel turns more slowly at high speed, and straightens
+        # up quickly when you let go.
+        if steer == 0 or steer * self.steering < 0:
+            rate = self.STEER_RETURN
+        else:
+            rate = self.STEER_RATE * (1 - 0.35 * min(1.0, abs(forward) / self.MAX_SPEED))
+        self.steering = move_towards(self.steering, float(steer), rate * dt)
+
+    def lean_body(self, dt):
+        """The body dips forwards when braking, squats when accelerating and
+        leans outwards in corners. It sits on springs, so it bounces a little."""
+        pitch_target = max(-3.0, min(4.0, -self.acceleration / self.BRAKING * 2.5))
+        roll_target = max(-5.0, min(5.0, -self.side_force / self.GRIP * 4.0))
+        self.pitch_speed += ((pitch_target - self.pitch) * self.SPRING - self.pitch_speed * self.DAMPING) * dt
+        self.pitch += self.pitch_speed * dt
+        self.roll_speed += ((roll_target - self.roll) * self.SPRING - self.roll_speed * self.DAMPING) * dt
+        self.roll += self.roll_speed * dt
+
+    def move(self, dt, solids):
+        """Move the car, sliding along walls and bouncing off them."""
+        dx, dy = self.vx * dt, self.vy * dt
+        scrape = 0.96 ** (dt * 60)     # scraping along a wall slows the car down
         if not self.collides(self.x + dx, self.y + dy, self.angle, solids):
             self.x += dx
             self.y += dy
         elif not self.collides(self.x + dx, self.y, self.angle, solids):
             self.x += dx            # scrape along a wall sideways
-            self.speed *= 0.96
+            self.vx *= scrape
+            self.vy = 0.0
         elif not self.collides(self.x, self.y + dy, self.angle, solids):
             self.y += dy
-            self.speed *= 0.96
+            self.vx = 0.0
+            self.vy *= scrape
         else:
-            # Head-on crash: bounce back a little.
-            self.speed = -self.speed * 0.3
-            if abs(self.speed) < 5:
-                self.speed = 0.0
+            # Head-on crash: bounce back a little, and the body jolts forwards.
+            impact = math.hypot(self.vx, self.vy)
+            self.pitch_speed += min(impact, 400) * 0.12 * (1 if self.speed > 0 else -1)
+            self.vx, self.vy = -self.vx * 0.3, -self.vy * 0.3
+            if impact * 0.3 < 5:
+                self.vx = self.vy = 0.0
 
 
 # ----------------------------------------------------------------------------
@@ -453,7 +659,7 @@ class Car:
 # ----------------------------------------------------------------------------
 
 def read_controls(keys):
-    """Turn the keys being held into throttle and steering values."""
+    """Turn the keys being held into throttle, steering and handbrake values."""
     throttle = 0
     if keys[pygame.K_w] or keys[pygame.K_UP]:
         throttle += 1
@@ -464,7 +670,8 @@ def read_controls(keys):
         steer += 1
     if keys[pygame.K_d] or keys[pygame.K_RIGHT]:
         steer -= 1
-    return throttle, steer
+    handbrake = bool(keys[pygame.K_SPACE])
+    return throttle, steer, handbrake
 
 
 class CachedFont:
@@ -497,6 +704,7 @@ class Game:
         ("W / Up", "Accelerate"),
         ("S / Down", "Brake / Reverse"),
         ("A D / Left Right", "Steer"),
+        ("Space", "Handbrake (drift)"),
         ("1 / 2 / 3", "Choose a job"),
         ("X", "Cancel job"),
         ("L", "Headlights on/off"),
@@ -561,8 +769,9 @@ class Game:
             self.headlight_timer = 0.5   # skip the start-up wait, just flicker on
             self.show_message("Headlights on" if self.headlights_on else "Headlights off")
 
-    def update(self, dt, throttle, steer):
-        self.car.update(dt, throttle, steer, self.solids)
+    def update(self, dt, throttle, steer, handbrake=False):
+        self.car.update(dt, throttle, steer, self.solids, handbrake)
+        self.renderer.update_effects(self.car, dt)   # skid marks and tire smoke
         self.time += dt
         self.message_time = max(0.0, self.message_time - dt)
         self.update_mission()
@@ -570,8 +779,7 @@ class Game:
 
         # Brake lights fade up quickly when braking and back down when you let go.
         self.headlight_timer += dt
-        braking = self.car.braking and self.car.speed > 0
-        target = 1.0 if braking else 0.0
+        target = 1.0 if self.car.braking else 0.0
         self.brake_level += (target - self.brake_level) * min(1.0, dt * 16)
 
     def headlight_level(self):
@@ -592,8 +800,7 @@ class Game:
         return min(1.0, 0.6 + (t - 0.8) * 2)
 
     def car_lights(self):
-        reversing = self.car.braking and self.car.speed < 0
-        return CarLights(self.headlight_level(), self.brake_level, reversing)
+        return CarLights(self.headlight_level(), self.brake_level, self.car.reversing)
 
     def camera_blocked(self, x, y):
         """Is this spot inside a building (or too far outside the city) for the camera?
@@ -650,8 +857,7 @@ class Game:
 
         # Speedometer in the bottom-right corner.
         kmh = abs(self.car.speed) / 4
-        gear = "R" if self.car.speed < -1 else "D"
-        speed_text = self.big_font.render(f"{kmh:3.0f} km/h  {gear}", True, TEXT_COLOR)
+        speed_text = self.big_font.render(f"{kmh:3.0f} km/h  {self.car.gear}", True, TEXT_COLOR)
         box = speed_text.get_rect(bottomright=(SCREEN_W - 28, SCREEN_H - 24))
         panel = pygame.Surface(box.inflate(28, 16).size, pygame.SRCALPHA)
         panel.fill((0, 0, 0, 170))
@@ -863,8 +1069,8 @@ def main():
                 else:
                     game.handle_key(event.key)
 
-        throttle, steer = read_controls(pygame.key.get_pressed())
-        game.update(dt, throttle, steer)
+        throttle, steer, handbrake = read_controls(pygame.key.get_pressed())
+        game.update(dt, throttle, steer, handbrake)
         game.draw(screen)
         pygame.display.flip()
 

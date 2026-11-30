@@ -72,3 +72,17 @@ Every prompt given to the AI (Claude Code) for this project, word for word and i
     Add streetlights along the roads, glowing windows on buildings, and subtle lighting effects. Make the headlights turn on automatically when the game starts. Also add working brake lights that become brighter when the player brakes.
     I want the city to feel atmospheric and immersive, like driving through a city at 2 AM.
     Keep everything in Python and Pygame. Preserve the existing camera and driving mechanics, and make sure the lighting works with the current perspective.
+
+### Version 5: realistic driving physics
+
+18. Improve the driving physics in Night Deliveries to make controlling the car feel more realistic.
+
+    Add smoother acceleration and deceleration, more natural steering, and realistic braking. The car should have a sense of weight and momentum rather than instantly changing direction or speed.
+
+    Make steering less responsive at higher speeds and introduce a subtle drifting effect when turning sharply. Add different handling behavior when accelerating, braking, and reversing.
+
+    Keep the controls intuitive and enjoyable. I want the driving to feel immersive without becoming unnecessarily difficult.
+
+    Preserve the existing camera, lighting, and environment. Do not remove any features that are already working.
+
+    Keep everything in Python and Pygame, and test the changes to make sure the driving mechanics work properly.
