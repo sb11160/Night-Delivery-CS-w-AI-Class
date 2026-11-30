@@ -24,4 +24,14 @@ Every prompt given to the AI (Claude Code) for this project, word for word and i
 
 ## Building the project
 
-*(Prompts are added here as the project is built.)*
+### Version 1: the first playable game
+
+13. Create a simple 2D top-down driving game in Python using pygame called “Night Deliveries.”
+
+    The player controls a car driving around a small nighttime city. Use WASD or arrow keys to accelerate, reverse, and steer the car.
+
+    For now, create a basic city environment with roads and buildings, a controllable car, and simple driving physics. Display the game title and basic controls on screen.
+
+    Keep the graphics simple using pygame shapes and colors. Make sure the game runs properly and is playable.
+
+    make sure u commit and push ( we will be doing this each iteration of the prompt when we change and improve the project )
