@@ -10,7 +10,8 @@ so there are no image or sound files to load.
 How the code is split up:
   * main.py       - the game: city layout, car physics, delivery jobs, HUD
   * renderer3d.py - draws the city in 3D from behind the car, plus the
-                    lighting, skid marks and tire smoke
+                    lighting, wet-road reflections, skid marks and tire smoke
+  * weather.py    - the changing weather and the falling rain
 
 The game logic works on a flat 2D map (like looking down from above), and
 the renderer turns that map into the 3D view.
@@ -25,6 +26,7 @@ from collections import namedtuple
 import pygame
 
 from renderer3d import CarLights, Renderer, make_glow
+from weather import RainEffects, Weather
 
 # ----------------------------------------------------------------------------
 # Settings
@@ -74,7 +76,7 @@ MINIMAP_SCALE = 0.07    # the minimap is the city shrunk to 7% of its size
 # (used for the minimap), and the same layout is also saved as lists of
 # shapes (buildings, lamps, trees, road markings) for the 3D renderer.
 
-City = namedtuple("City", "image solids ground markings buildings trees lamps "
+City = namedtuple("City", "image solids ground markings buildings trees lamps puddles "
                           "road_color sidewalk_color")
 
 
@@ -274,8 +276,45 @@ def build_city(seed=7):
         pygame.draw.circle(world, (30, 30, 34), (x, y), 5)
         pygame.draw.circle(world, (255, 200, 120), (x, y), 3)
 
-    return City(world, solids, ground, markings, buildings, trees, lamps,
+    return City(world, solids, ground, markings, buildings, trees, lamps, make_puddles(seed + 2),
                 ROAD_COLOR, SIDEWALK_COLOR)
+
+
+START = (CELL + ROAD_W + 60, CELL + ROAD_W * 3 // 4)   # where the car starts (facing right)
+
+
+def make_puddles(seed, count=80):
+    """Spots on the roads where puddles form when it rains.
+
+    Each puddle is (x, y, outline, threshold). The outline is a wobbly oval
+    (points around the middle of the puddle). threshold is how full the
+    puddles have to get before this one appears, so a few show up in light
+    rain and more in heavy rain. Most are along the curbs, where water collects.
+    (None are right where the car starts, so the first view is clear.)
+    """
+    rng = random.Random(seed)
+    puddles = []
+    while len(puddles) < count:
+        horizontal = rng.random() < 0.5
+        road_start = rng.randint(0, ROWS if horizontal else COLS) * CELL
+        along = rng.uniform(20, (WORLD_W if horizontal else WORLD_H) - 20)
+        if rng.random() < 0.7:     # next to a curb
+            across = road_start + rng.choice([rng.uniform(14, 30), ROAD_W - rng.uniform(14, 30)])
+        else:
+            across = road_start + rng.uniform(30, ROAD_W - 30)
+        long, wide = rng.uniform(16, 46), rng.uniform(9, 22)   # longer along the road
+        p1, p2 = rng.uniform(0, math.tau), rng.uniform(0, math.tau)
+        outline = []
+        for i in range(14):
+            a = i * math.tau / 14
+            r = 1 + 0.18 * math.sin(2 * a + p1) + 0.1 * math.sin(3 * a + p2)
+            along_part, across_part = math.cos(a) * long * r, math.sin(a) * wide * r
+            outline.append((along_part, across_part) if horizontal else (across_part, along_part))
+        x, y = (along, across) if horizontal else (across, along)
+        threshold = rng.uniform(0.0, 0.7)
+        if math.hypot(x - START[0], y - START[1]) > 250:
+            puddles.append((x, y, outline, threshold))
+    return puddles
 
 
 # ----------------------------------------------------------------------------
@@ -708,6 +747,7 @@ class Game:
         ("1 / 2 / 3", "Choose a job"),
         ("X", "Cancel job"),
         ("L", "Headlights on/off"),
+        ("F", "Change weather"),
         ("R", "Reset car"),
         ("H", "Hide this help"),
         ("Esc", "Quit"),
@@ -718,9 +758,14 @@ class Game:
         self.world, self.solids = city.image, city.solids
         self.building_rects = [rect for rect, _, _ in city.buildings]
         # Start on a road, in the right-hand lane, facing right.
-        self.car = Car(CELL + ROAD_W + 60, CELL + ROAD_W * 3 // 4, 0)
+        self.car = Car(START[0], START[1], 0)
         self.renderer = Renderer(city, SCREEN_W, SCREEN_H, WORLD_W, WORLD_H, ROOF_COLORS)
         self.renderer.camera.follow(self.car, 0, self.camera_blocked, snap=True)
+
+        # Weather: it starts out raining lightly, then changes by itself.
+        self.weather = Weather("light")
+        self.rain = RainEffects([b.rect for b in self.renderer.buildings], city.puddles,
+                                self.renderer.view_slope, (SCREEN_W, SCREEN_H))
         self.title_font = make_font(38, bold=True)
         self.font = make_font(18)
         self.big_font = make_font(28, bold=True)
@@ -768,14 +813,19 @@ class Game:
             self.headlights_on = not self.headlights_on
             self.headlight_timer = 0.5   # skip the start-up wait, just flicker on
             self.show_message("Headlights on" if self.headlights_on else "Headlights off")
+        elif key == pygame.K_f:
+            self.show_message(self.weather.choose_next(), "Press F again to change the weather")
 
     def update(self, dt, throttle, steer, handbrake=False):
         self.car.update(dt, throttle, steer, self.solids, handbrake)
-        self.renderer.update_effects(self.car, dt)   # skid marks and tire smoke
         self.time += dt
         self.message_time = max(0.0, self.message_time - dt)
         self.update_mission()
         self.renderer.camera.follow(self.car, dt, self.camera_blocked)
+        self.weather.update(dt)
+        # Skid marks, tire smoke and spray, then the rain (it falls around the camera).
+        self.renderer.update_effects(self.car, dt, self.weather)
+        self.rain.update(dt, self.weather, self.renderer.camera, self.car.speed)
 
         # Brake lights fade up quickly when braking and back down when you let go.
         self.headlight_timer += dt
@@ -818,11 +868,13 @@ class Game:
         if target is not None:
             label = ("DELIVER: " if self.has_package else "PICKUP: ") + target.name
             marker = (target.x, target.y, self.target_color(), label)
-        self.renderer.draw(screen, self.car, marker, self.time, self.car_lights())
+        self.renderer.draw(screen, self.car, marker, self.time, self.car_lights(),
+                           self.weather, self.rain)
 
         # ...then the flat information on top of it.
         self.draw_compass(screen)
         self.draw_hud(screen)
+        self.draw_weather(screen)
         self.draw_minimap(screen)
         self.draw_mission_panel(screen)
         self.draw_message(screen)
@@ -863,6 +915,38 @@ class Game:
         panel.fill((0, 0, 0, 170))
         screen.blit(panel, box.inflate(28, 16))
         screen.blit(speed_text, box)
+
+    def draw_weather(self, screen):
+        """The weather, above the speedometer. The box is outlined for a few
+        seconds when the weather starts to change."""
+        weather = self.weather
+        text = weather.describe() + ("" if weather.auto else "  (F)")
+        label = self.font.render(text, True, TEXT_COLOR)
+        box = label.get_rect(bottomright=(SCREEN_W - 28, SCREEN_H - 82))
+        box.width += 30           # room for the icon
+        box.x -= 30
+        frame = box.inflate(28, 12)
+        panel = pygame.Surface(frame.size, pygame.SRCALPHA)
+        panel.fill((0, 0, 0, 170))
+        screen.blit(panel, frame)
+        if weather.since_change < 4:
+            pygame.draw.rect(screen, KEY_COLOR, frame, 1)
+        screen.blit(label, (box.x + 30, box.y))
+
+        # A little picture: a moon on clear nights, a cloud with raindrops when it rains.
+        x, y = box.x + 10, box.centery
+        if weather.rain < 0.05 and weather.clouds < 0.5:
+            pygame.draw.circle(screen, (230, 225, 200), (x, y), 8)
+            pygame.draw.circle(screen, (12, 12, 16), (x + 4, y - 3), 7)
+        else:
+            cloud = (170, 175, 190)
+            for dx, dy, r in ((-5, -1, 5), (1, -5, 6), (6, -1, 5)):
+                pygame.draw.circle(screen, cloud, (x + dx, y + dy), r)
+            pygame.draw.rect(screen, cloud, (x - 9, y - 1, 19, 5))
+            drops = 0 if weather.rain < 0.05 else (2 if weather.rain < 0.6 else 4)
+            for i in range(drops):
+                dx = -6 + i * 12 // max(1, drops - 1)
+                pygame.draw.line(screen, (120, 170, 255), (x + dx, y + 7), (x + dx - 2, y + 12), 2)
 
 
     # ------------------------------------------------------------------

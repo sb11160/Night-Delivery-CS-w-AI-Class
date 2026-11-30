@@ -38,6 +38,15 @@ The car's body leans on its springs (it dips forwards when braking and leans
 out in corners), and the front wheels turn with the steering. When the tires
 skid they leave dark rubber marks on the road (drawn before the light map,
 so you only see them where there's light) and puffs of tire smoke.
+
+Weather
+-------
+weather.py says how rainy, cloudy and wet it is, and draws the falling rain.
+This file draws everything else: a cloudy sky that hides the moon, thicker
+haze in the distance, puddles, and reflections in the wet road. Reflections
+are soft streaks of light painted into their own half-size picture, which is
+dimmed where the road is only damp, brightened in puddles, and then ADDED to
+the road before the buildings and the car are drawn on top.
 """
 
 import math
@@ -86,6 +95,16 @@ SKID_MARK_WIDTH = 5
 MAX_SMOKE = 40            # most puffs of tire smoke at once
 BODY_PIVOT_HEIGHT = 8     # the car's body tilts around this height
 
+# ----------------------------------------------------------------------------
+# Weather (see weather.py)
+# ----------------------------------------------------------------------------
+# The weather when none is given: a clear, dry night.
+DRY_NIGHT = namedtuple("WeatherState", "rain clouds wetness puddles")(0.0, 0.1, 0.0, 0.0)
+WINDOW_REFLECT_DISTANCE = 650   # lit windows further than this don't show in the wet road
+# Rain makes distant things fade sooner: the fog acts as if they were this
+# many times further away. The road's haze is made ready at these levels.
+FOG_LEVELS = (1.0, 1.45, 1.9, 2.35)
+
 # How bright the lights are this frame (sent in by the game).
 CarLights = namedtuple("CarLights", "headlights brake reversing")
 
@@ -120,6 +139,10 @@ GLOWING_PARTS = {"tail", "brake3", "reverse", "head", "plate"}
 TAIL_DIM, TAIL_BRIGHT = (150, 20, 24), (255, 45, 45)
 BRAKE3_OFF, BRAKE3_ON = (50, 10, 12), (255, 50, 50)
 REVERSE_OFF, REVERSE_ON = (70, 70, 76), (240, 240, 255)
+OVERCAST_TOP = (5, 5, 8)         # a cloudy sky overhead...
+OVERCAST_GLOW = (40, 31, 33)     # ...lit from below by the city near the horizon
+RAIN_FOG_COLOR = (33, 31, 38)    # distant things fade into this in heavy rain
+PUDDLE_COLOR = (21, 23, 30)      # standing water (before lighting)
 SKID_COLOR = (30, 30, 34)        # rubber left on the road (before lighting)
 SMOKE_COLOR = (34, 34, 40)       # tire smoke in moonlight
 RED_SMOKE_COLOR = (66, 20, 22)   # tire smoke lit up by the brake lights
@@ -194,14 +217,31 @@ def make_panorama(screen_w, rng):
     """The sky all the way around: stars, a moon and a far-off skyline.
 
     It is 360 degrees wide, so as the camera turns we just slide it sideways.
+    A second, cloudy version (no stars or moon, and the clouds lit orange-brown
+    from below by the city) is faded in when it rains. Both have the same skyline.
     """
     fov = 2 * math.degrees(math.atan((screen_w / 2) / FOCAL))
     px_per_degree = screen_w / fov
     width = int(360 * px_per_degree)
     surf = pygame.Surface((width, HORIZON_Y))
+    cloudy = pygame.Surface((width, HORIZON_Y))
     for y in range(HORIZON_Y):
         t = (y / (HORIZON_Y - 1)) ** 2.6
         pygame.draw.line(surf, lerp_color(SKY_TOP, FOG_COLOR, t), (0, y), (width, y))
+        t = (y / (HORIZON_Y - 1)) ** 1.8
+        pygame.draw.line(cloudy, lerp_color(OVERCAST_TOP, OVERCAST_GLOW, t), (0, y), (width, y))
+
+    # Soft lighter and darker patches in the clouds. (They have their own random
+    # numbers, so the rest of the city is still built exactly the same.)
+    cloud_rng = random.Random(4)
+    patch = make_glow(32, (10, 8, 8))
+    for _ in range(width // 45):
+        size = (cloud_rng.randint(120, 320), cloud_rng.randint(20, 60))
+        x, y = cloud_rng.randrange(width), cloud_rng.randint(0, HORIZON_Y - 70)
+        image = pygame.transform.smoothscale(patch, size)
+        flag = pygame.BLEND_RGB_ADD if cloud_rng.random() < 0.6 else pygame.BLEND_RGB_SUB
+        for wrap in (0, -width):          # the sky wraps round, so the patches do too
+            cloudy.blit(image, (x + wrap - size[0] // 2, y), special_flags=flag)
 
     # City light washes out most stars, so there are only a few faint ones.
     for _ in range(int(width * 0.05)):
@@ -216,27 +256,46 @@ def make_panorama(screen_w, rng):
     sky_at_moon = lerp_color(SKY_TOP, FOG_COLOR, (moon_y / HORIZON_Y) ** 2.6)
     pygame.draw.circle(surf, sky_at_moon, (moon_x + 8, moon_y - 5), 15)   # crescent
 
+    # The skyline, on both skies (a little hazier on the cloudy one).
+    hazy_skyline = lerp_color(SKYLINE_COLOR, OVERCAST_GLOW, 0.3)
     x = 0
     while x < width:
         bw, bh = rng.randint(18, 70), rng.randint(14, 85)
         pygame.draw.rect(surf, SKYLINE_COLOR, (x, HORIZON_Y - bh, bw, bh))
+        pygame.draw.rect(cloudy, hazy_skyline, (x, HORIZON_Y - bh, bw, bh))
         for _ in range(bw * bh // 140):
             if rng.random() < 0.4:
                 wx = x + rng.randint(2, max(2, bw - 3))
                 wy = HORIZON_Y - rng.randint(3, max(3, bh - 2))
                 surf.set_at((wx, wy), (85, 66, 36))
+                cloudy.set_at((wx, wy), (64, 50, 34))
         x += bw + rng.randint(0, 5)
         if rng.random() < 0.05:   # a red light blinking on top of a tower
             pygame.draw.circle(surf, (140, 20, 20), (x - bw // 2, HORIZON_Y - bh - 2), 1)
-    return surf.convert(), px_per_degree
+            pygame.draw.circle(cloudy, (110, 22, 22), (x - bw // 2, HORIZON_Y - bh - 2), 1)
+    return surf.convert(), cloudy.convert(), px_per_degree
 
 
-def make_ground_layers(screen_w, screen_h):
+def make_sky_sheens(width, rows=40):
+    """The glow of the sky reflected in the far end of a wet road. (Looking
+    along a wet road at a low angle, it reflects much more, like a mirror.)
+    Made at four strengths, for a clear sky up to a cloudy one."""
+    sheens = []
+    for strength in (0.3, 0.55, 0.8, 1.0):
+        surf = pygame.Surface((width, rows))
+        for row in range(rows):
+            surf.fill(shade(OVERCAST_GLOW, 0.9 * strength * (1 - row / rows) ** 2), (0, row, width, 1))
+        sheens.append(surf)
+    return sheens
+
+
+def make_ground_layers(screen_w, screen_h, fog_scale=1.0, fog_color=FOG_COLOR):
     """Two layers for the road, worked out once, row by row.
 
     Every row of the screen below the horizon is a fixed distance away, so we
     know how much moonlight reaches it and how much haze is in front of it.
     The moonlight layer is the starting point of the (half-size) light map.
+    In rain the haze is thicker (fog_scale) and a lighter color.
     """
     height = screen_h - HORIZON_Y
     s = LIGHT_MAP_SCALE
@@ -244,8 +303,8 @@ def make_ground_layers(screen_w, screen_h):
     haze = pygame.Surface((screen_w, height))
     for row in range(height):
         depth = FOCAL * CAMERA_HEIGHT / (row + 0.5)
-        f = fog_amount(depth)
-        haze.fill(shade(FOG_COLOR, f), (0, row, screen_w, 1))
+        f = fog_amount(depth * fog_scale)
+        haze.fill(shade(fog_color, f), (0, row, screen_w, 1))
         if row % s == 0:
             moonlight.fill(shade(AMBIENT_LIGHT, 1 - f), (0, row // s, screen_w // s, 1))
     return moonlight, haze
@@ -392,6 +451,20 @@ def make_windows(length, height, rng):
     return windows, shop
 
 
+def reflection_columns(windows):
+    """The lit windows near the ground, for their reflections in the wet road.
+
+    For each column of windows, only the lowest lit one is used: higher
+    windows reflect so far down the road that a wet road smears them away.
+    Returns (start, end, bottom, top, color, is it a shop front?).
+    """
+    lowest = {}
+    for u0, u1, h0, h1, color, _ in windows:
+        if h0 <= 60 and ((u0, u1) not in lowest or h0 < lowest[(u0, u1)][0]):
+            lowest[(u0, u1)] = (h0, h1, color)
+    return [(u0, u1, h0, h1, color, h1 < 20) for (u0, u1), (h0, h1, color) in lowest.items()]
+
+
 class Wall:
     def __init__(self, a, b, normal, brightness, color, windows):
         self.ax, self.ay = a
@@ -400,6 +473,7 @@ class Wall:
         self.color = shade(color, brightness)
         self.edge = shade(color, brightness * 1.6)
         self.windows = windows
+        self.reflections = reflection_columns(windows)
 
 
 class Building:
@@ -595,11 +669,28 @@ class Renderer:
         self.lamps = [StreetLamp(x, y, dx, dy, rng) for x, y, dx, dy in city.lamps]
 
         # Pictures made once at the start.
-        self.panorama, self.px_per_degree = make_panorama(screen_w, rng)
-        self.moonlight, self.haze = make_ground_layers(screen_w, screen_h)
+        self.panorama, self.cloudy_panorama, self.px_per_degree = make_panorama(screen_w, rng)
+        # The road's moonlight and haze, for clear nights and for thicker rain fog.
+        self.ground_layers = [make_ground_layers(screen_w, screen_h, scale,
+                                                 lerp_color(FOG_COLOR, RAIN_FOG_COLOR, i / (len(FOG_LEVELS) - 1)))
+                              for i, scale in enumerate(FOG_LEVELS)]
+        self.moonlight, self.haze = self.ground_layers[0]
         self.light_map = pygame.Surface(self.moonlight.get_size())               # half size
         self.light_map_full = pygame.Surface((screen_w, screen_h - HORIZON_Y))   # stretched up
         self.vignette = make_vignette(screen_w, screen_h)
+
+        # Weather: rain haze, puddles, and reflections in the wet road.
+        self.weather = DRY_NIGHT
+        self.set_fog()
+        self.mixed_sky = None      # (how cloudy, the clear and cloudy skies mixed together)
+        self.puddles = [(x, y, outline, threshold, max(math.hypot(px, py) for px, py in outline))
+                        for x, y, outline, threshold in city.puddles]
+        self.puddle_color = lit_color(PUDDLE_COLOR)
+        self.frame_puddles = []    # the puddles on screen this frame
+        self.reflections = pygame.Surface(self.light_map.get_size())        # half size, like the light map
+        self.reflection_mask = pygame.Surface(self.light_map.get_size())
+        self.reflections_full = pygame.Surface(self.light_map_full.get_size())
+        self.sky_sheens = make_sky_sheens(self.light_map.get_width())
 
         # Glows for each kind of light, each at a few strengths.
         self.lamp_glows = {}
@@ -608,7 +699,8 @@ class Renderer:
                 "pool": glow_levels(64, shade(color, 0.78)),      # light on the road
                 "core": glow_levels(32, shade(color, 0.95)),      # the bright bulb
                 "wash": glow_levels(64, shade(color, 0.2)),       # soft haze around it
-                "streak": glow_levels(32, shade(color, 0.32)),    # reflection on wet road
+                "rain wash": glow_levels(64, shade(color, 0.33)), # ...which is brighter in rain
+                "streak": glow_levels(32, shade(color, 0.75)),    # reflection in the road
             }
         self.colored_pools = {}   # shop windows and delivery markers
         self.headlight_hotspot = glow_levels(64, shade(HEADLIGHT_LIGHT, 0.55))
@@ -628,8 +720,9 @@ class Renderer:
         self.skid_marks = deque(maxlen=MAX_SKID_MARKS)   # (x, y, corners, color)
         self.skid_from = None      # where the back wheels were when the last mark was made
         self.skid_colors = [lerp_color(self.road_color, SKID_COLOR, t) for t in (0.4, 0.6, 0.8)]
-        self.smoke = []            # each puff: [x, y, height, vx, vy, age, lifetime, size]
+        self.smoke = []            # each puff: [x, y, height, vx, vy, age, lifetime, size, strength]
         self.smoke_timer = 0.0
+        self.spray_timer = 0.0
         self.effects_rng = random.Random(5)
         strengths = (0.3, 0.55, 0.8, 1.0)
         self.smoke_glows = [make_glow(32, shade(SMOKE_COLOR, s)) for s in strengths]
@@ -712,7 +805,7 @@ class Renderer:
 
     def add_glow(self, target, levels, depth, center, w, h):
         """Add a glow image (picked by distance) centered on a screen point."""
-        level = min(len(levels) - 1, int(fog_amount(depth) * len(levels)))
+        level = min(len(levels) - 1, int(self.fog(depth) * len(levels)))
         image = self.scaled(levels[level], w, h)
         target.blit(image, image.get_rect(center=center), special_flags=pygame.BLEND_RGB_ADD)
 
@@ -720,17 +813,23 @@ class Renderer:
     # Drawing a frame
     # ------------------------------------------------------------------
 
-    def draw(self, screen, car, marker, time, lights):
+    def draw(self, screen, car, marker, time, lights, weather=None, rain=None):
         """Draw the whole 3D view.
 
         marker is None or (x, y, color, label); lights is a CarLights.
+        weather says how rainy, cloudy and wet it is, and rain draws the
+        raindrops (both from weather.py; without them it's a clear, dry night).
         """
         self.time = time
         self.lights = lights
+        self.weather = weather or DRY_NIGHT
+        self.set_fog()
         self.draw_sky(screen)
         self.draw_ground(screen)
         self.light_ground(screen, car, marker)
-        self.draw_reflections(screen)
+        self.draw_reflections(screen, car, marker)
+        if rain:
+            rain.draw_splashes(screen, self)
         if marker:
             self.draw_marker_ring(screen, marker, time)
         self.find_headlight_splash(car)
@@ -743,7 +842,7 @@ class Renderer:
             nearest_x = min(max(cam.x, r.left), r.right)
             nearest_y = min(max(cam.y, r.top), r.bottom)
             dist = math.hypot(nearest_x - cam.x, nearest_y - cam.y)
-            if dist > VIEW_DISTANCE:
+            if dist > self.view_distance:
                 continue
             corners = [cam.to_camera(x, y) for x, y in
                        ((r.left, r.top), (r.right, r.top), (r.right, r.bottom), (r.left, r.bottom))]
@@ -751,22 +850,53 @@ class Renderer:
                 continue
             items.append((dist + 30, self.draw_building, b))
         for lamp in self.lamps:
-            self.add_point_item(items, lamp.x, lamp.y, self.draw_lamp, lamp, LAMP_DISTANCE)
+            self.add_point_item(items, lamp.x, lamp.y, self.draw_lamp, lamp, self.lamp_distance)
         for tree in self.trees:
-            self.add_point_item(items, tree[0], tree[1], self.draw_tree, tree, VIEW_DISTANCE)
+            self.add_point_item(items, tree[0], tree[1], self.draw_tree, tree, self.view_distance)
         if marker:
             self.add_point_item(items, marker[0], marker[1], self.draw_beacon, marker, VIEW_DISTANCE)
         fx, fy = car.direction()
         self.car_rear = (car.x - fx * 26, car.y - fy * 26)
         for puff in self.smoke:
             self.add_point_item(items, puff[0], puff[1], self.draw_smoke, puff, SKID_MARK_DISTANCE)
-        items.append((math.hypot(car.x - cam.x, car.y - cam.y), self.draw_car, car))
+        car_distance = math.hypot(car.x - cam.x, car.y - cam.y)
+        items.append((car_distance, self.draw_car, car))
+        # The rain: drops behind the car are drawn before it (so it hides
+        # them), and drops between the camera and the car are drawn last.
+        if rain:
+            rain.prepare(self, car_distance)
+            items.append((car_distance + 1, rain.draw_band, 0))
+            items.append((-1.0, rain.draw_band, 1))
 
         items.sort(key=lambda item: item[0], reverse=True)
         for _, draw_function, thing in items:
             draw_function(screen, thing)
 
         screen.blit(self.vignette, (0, 0), special_flags=pygame.BLEND_RGB_MULT)
+        if rain:
+            rain.draw_lens(screen)     # drops on the camera lens, on top of everything
+
+    def overcast(self):
+        """How cloudy it is, from 0 (a clear night) to 1 (thick rain clouds)."""
+        return max(0.0, (self.weather.clouds - 0.1) / 0.9)
+
+    def set_fog(self):
+        """Rain makes the distance hazy: things fade out sooner, into a lighter
+        haze, and anything lost in the haze isn't drawn at all (which also
+        saves the time needed to draw the rain). The delivery beacon is
+        never hidden, so the rain can't make you lose your way."""
+        rain = self.weather.rain
+        self.fog_scale = 1 + (FOG_LEVELS[-1] - 1) * rain ** 0.75
+        self.fog_color = lerp_color(FOG_COLOR, RAIN_FOG_COLOR, rain)
+        self.moonlight, self.haze = self.ground_layers[round(rain * (len(FOG_LEVELS) - 1))]
+        self.view_distance = VIEW_DISTANCE * min(1.0, 1.05 / self.fog_scale)
+        self.window_distance = min(WINDOW_DISTANCE, VIEW_DISTANCE * 0.85 / self.fog_scale)
+        self.lamp_distance = min(LAMP_DISTANCE, VIEW_DISTANCE * 0.9 / self.fog_scale)
+        self.wall_shade = 1 - 0.3 * self.overcast()      # less moonlight on the walls
+
+    def fog(self, depth):
+        """How much a thing this far away has faded into the haze (0 to 1)."""
+        return fog_amount(depth * self.fog_scale)
 
     def add_point_item(self, items, x, y, draw_function, thing, max_distance):
         side, depth, _ = self.camera.to_camera(x, y)
@@ -774,13 +904,28 @@ class Renderer:
             items.append((math.hypot(side, depth), draw_function, thing))
 
     def draw_sky(self, screen):
-        width = self.panorama.get_width()
-        offset = (-self.camera.angle * self.px_per_degree) % width
-        x = self.cx - offset
+        """The clear sky (stars and moon), or the cloudy sky, or a mix of the two."""
+        overcast = self.overcast()
+        if overcast <= 0.02:
+            image = self.panorama
+        elif overcast >= 0.98:
+            image = self.cloudy_panorama
+        else:
+            # Mixing the two skies is slow, so the mix is kept and only made
+            # again when the clouds have changed a little.
+            if self.mixed_sky is None or abs(self.mixed_sky[0] - overcast) > 0.02:
+                sky = self.panorama.copy()
+                self.cloudy_panorama.set_alpha(int(255 * overcast))
+                sky.blit(self.cloudy_panorama, (0, 0))
+                self.cloudy_panorama.set_alpha(None)
+                self.mixed_sky = (overcast, sky)
+            image = self.mixed_sky[1]
+        width = image.get_width()
+        x = self.cx - (-self.camera.angle * self.px_per_degree) % width
         while x > 0:
             x -= width
         while x < self.w:
-            screen.blit(self.panorama, (x, 0))
+            screen.blit(image, (x, 0))
             x += width
 
     # ------------------------------------------------------------------
@@ -806,6 +951,30 @@ class Renderer:
             if points:
                 pygame.draw.polygon(screen, color, points)
         self.draw_skid_marks(screen)
+        self.draw_puddles(screen)
+
+    def draw_puddles(self, screen):
+        """Puddles of rain water. They fill up while it rains (small ones
+        appear first) and slowly dry up afterwards. Water is darker than the
+        road, but it's also a mirror: see draw_reflections."""
+        self.frame_puddles = []
+        level = self.weather.puddles
+        if level < 0.05:
+            return
+        cam = self.camera
+        slope = self.view_slope
+        for x, y, outline, threshold, radius in self.puddles:
+            if level <= threshold:
+                continue
+            side, depth, _ = cam.to_camera(x, y)
+            if depth < -radius or depth > MARKING_DISTANCE or abs(side) > depth * slope + radius:
+                continue
+            size = 0.4 + 0.6 * (level - threshold) / (1 - threshold)
+            points = self.project_polygon([cam.to_camera(x + px * size, y + py * size)
+                                           for px, py in outline])
+            if points:
+                pygame.draw.polygon(screen, self.puddle_color, points)
+                self.frame_puddles.append(points)
 
     def ground_points(self, rect, max_depth=GROUND_DISTANCE):
         cam = self.camera
@@ -821,6 +990,11 @@ class Renderer:
         """Build the light map for the road, then use it to light the road."""
         lm = self.light_map
         lm.blit(self.moonlight, (0, 0))
+        overcast = self.overcast()
+        if overcast > 0.01:
+            # Clouds hide the moon, so it's darker wherever the lamps don't reach.
+            k = int(255 * (1 - 0.45 * overcast))
+            lm.fill((k, k, k), special_flags=pygame.BLEND_RGB_MULT)
         time = self.time
 
         for lamp in self.lamps:
@@ -844,6 +1018,12 @@ class Renderer:
             self.ground_glow(lm, [self.red_pools[level]], behind_x, behind_y, 40 + 25 * lights.brake)
         if lights.headlights > 0.01:
             self.draw_headlight_beam(lm, car, lights.headlights)
+        wetness = self.weather.wetness
+        if wetness > 0.01:
+            # A wet road looks darker: the water bounces the light away (as
+            # reflections) instead of spreading it around.
+            k = int(255 * (1 - 0.25 * wetness))
+            lm.fill((k, k, k), special_flags=pygame.BLEND_RGB_MULT)
 
         # Light the road: stretch the light map to full size, multiply the road
         # by it, then add the distance haze.
@@ -886,7 +1066,7 @@ class Renderer:
         visible = area.clip(target.get_rect())
         if visible.width < 2 or visible.height < 2:
             return
-        level = min(len(levels) - 1, int(fog_amount(center_depth) * len(levels)))
+        level = min(len(levels) - 1, int(self.fog(center_depth) * len(levels)))
         glow = levels[level]
         if area.width > target.get_width() * 1.3 or area.height > target.get_height() * 1.6:
             # Very close light: stretching the whole glow would make a huge image,
@@ -949,10 +1129,34 @@ class Renderer:
             self.ground_glow(light_map, self.headlight_hotspot,
                              car.x + fx * 110, car.y + fy * 110, 85)
 
-    def draw_reflections(self, screen):
-        """Wet-road reflections: each streetlight shows as a soft streak on the road."""
+    def draw_reflections(self, screen, car, marker):
+        """Reflections in the road: streetlights, lit windows and shop fronts,
+        the delivery beacon and the car's own lights.
+
+        A wet road isn't a perfect mirror: it smears every light into a long
+        streak, below where the light is. The streaks are painted into a
+        half-size picture, which is then made faint where the road is only
+        damp, stronger where it's wet and strongest in puddles (like mirrors),
+        stretched to full size and ADDED to the road. It's done before the
+        buildings and the car are drawn, so they hide what's behind them.
+        """
+        layer = self.reflections
+        layer.fill((0, 0, 0))
+        wet = self.weather.wetness
+        s = LIGHT_MAP_SCALE
         cam = self.camera
         slope = self.view_slope
+        stretch = 1.5 + 0.6 * wet          # the wetter the road, the longer the streaks
+
+        # The sky's glow along the far end of a wet road, then lit windows and
+        # shop fronts (simple blocks of color, painted over it).
+        if wet > 0.05:
+            level = min(3, int((0.25 + 0.75 * self.overcast()) * wet * 3.99))
+            layer.blit(self.sky_sheens[level], (0, 0))
+            self.reflect_windows(layer, stretch)
+
+        # The lights are soft glows, added on top: streetlights, the delivery
+        # beacon and the car's own lights.
         for lamp in self.lamps:
             side, depth, _ = cam.to_camera(lamp.hx, lamp.hy)
             if depth < 60 or depth > REFLECTION_DISTANCE or abs(side) > depth * slope + 40:
@@ -961,10 +1165,128 @@ class Renderer:
                 continue
             x, base_y = self.project(side, depth, 0)
             mirror_y = HORIZON_Y + FOCAL * (CAMERA_HEIGHT + LAMP_HEIGHT) / depth
-            length = (mirror_y - base_y) * 1.5
+            length = (mirror_y - base_y) * stretch
             width = max(3, FOCAL * 14 / depth)
-            self.add_glow(screen, self.lamp_glows[lamp.color]["streak"], depth,
-                          (x, base_y + length * 0.55), width, length)
+            self.add_glow(layer, self.lamp_glows[lamp.color]["streak"], depth,
+                          (x / s, (base_y + length * 0.55 - HORIZON_Y) / s), width / s, length / s)
+        if marker:
+            side, depth, _ = cam.to_camera(marker[0], marker[1])
+            if 60 < depth < REFLECTION_DISTANCE and abs(side) < depth * slope + 60:
+                x, base_y = self.project(side, depth, 0)
+                length = FOCAL * 100 * stretch / depth
+                self.add_glow(layer, self.colored_pool(marker[2]), depth,
+                              (x / s, (base_y + length * 0.5 - HORIZON_Y) / s), FOCAL * 18 / depth / s, length / s)
+        self.reflect_car_lights(layer, car, stretch, wet)
+
+        # How shiny the road is: a little when dry, more when wet, puddles most.
+        mask = self.reflection_mask
+        k = int(255 * (0.3 + 0.35 * wet))
+        mask.fill((k, k, k))
+        for points in self.frame_puddles:
+            pygame.draw.polygon(mask, (255, 255, 255), [(x / s, (y - HORIZON_Y) / s) for x, y in points])
+        layer.blit(mask, (0, 0), special_flags=pygame.BLEND_RGB_MULT)
+        # Stretch it to full size. (Plain pixel doubling is plenty: the glows
+        # are soft already, and it's many times quicker than smoothing.)
+        pygame.transform.scale(layer, self.reflections_full.get_size(), self.reflections_full)
+        screen.blit(self.reflections_full, (0, HORIZON_Y), special_flags=pygame.BLEND_RGB_ADD)
+
+    def add_streak(self, layer, x, top, bottom, width, color):
+        """A lit window's reflection (in screen coordinates): a block of color
+        that fades out downwards in three steps."""
+        s = LIGHT_MAP_SCALE
+        height = layer.get_height()
+        y0, y1 = (top - HORIZON_Y) / s, min(height, (bottom - HORIZON_Y) / s)
+        if y0 >= height or y1 <= y0 + 0.5:
+            return
+        width = max(1, int(width / s + 0.5))
+        left = int(x / s - width / 2)
+        step = (y1 - y0) / 3
+        for i, k in enumerate((1.0, 0.55, 0.25)):
+            top_row = int(y0 + step * i)
+            layer.fill(shade(color, k), (left, top_row, width, max(1, int(y0 + step * (i + 1)) - top_row)))
+
+    def reflect_windows(self, layer, stretch):
+        """Lit shop fronts and low windows reflected in the wet road (see
+        reflection_columns). Further away they fade out."""
+        cam = self.camera
+        cx, w = self.cx, self.w
+        slope = self.view_slope
+        reach = WINDOW_REFLECT_DISTANCE
+        for b in self.buildings:
+            r = b.rect
+            if (abs(min(max(cam.x, r.left), r.right) - cam.x) > reach
+                    or abs(min(max(cam.y, r.top), r.bottom) - cam.y) > reach):
+                continue
+            for wall in b.walls:
+                if not wall.reflections:
+                    continue
+                if (cam.x - wall.ax) * wall.nx + (cam.y - wall.ay) * wall.ny <= 0:
+                    continue    # facing away from the camera
+                sa, da, _ = cam.to_camera(wall.ax, wall.ay)
+                sb, db, _ = cam.to_camera(wall.bx, wall.by)
+                if max(da, db) < 30 or min(da, db) > reach:
+                    continue
+                if (sa > da * slope and sb > db * slope) or (sa < -da * slope and sb < -db * slope):
+                    continue    # off the side of the screen
+                ds, dd = sb - sa, db - da
+                for u0, u1, low, high, color, shop in wall.reflections:
+                    d0, d1 = da + dd * u0, da + dd * u1
+                    if d0 < 30 or d1 < 30:
+                        continue
+                    x0 = cx + FOCAL * (sa + ds * u0) / d0
+                    x1 = cx + FOCAL * (sa + ds * u1) / d1
+                    if (x0 < 0 and x1 < 0) or (x0 > w and x1 > w):
+                        continue
+                    d = (d0 + d1) / 2
+                    fade = 1 - d / reach
+                    if fade <= 0:
+                        continue
+                    base = HORIZON_Y + FOCAL * CAMERA_HEIGHT / d
+                    # The mirror image of a window is as far below the foot of
+                    # the wall as the window is above it, then smeared downwards.
+                    top = base + FOCAL * low / d
+                    length = FOCAL * (high - low) * stretch / d
+                    if shop:
+                        # A big lit shop window: a soft glow of its color.
+                        s = LIGHT_MAP_SCALE
+                        length *= 1.6
+                        self.add_glow(layer, self.colored_pool(color), d,
+                                      ((x0 + x1) / 2 / s, (top + length * 0.4 - HORIZON_Y) / s),
+                                      max(2.0, abs(x1 - x0) * 1.1 / s), length / s)
+                    else:
+                        self.add_streak(layer, (x0 + x1) / 2, top, top + length,
+                                        abs(x1 - x0), shade(color, 0.22 * fade))
+
+    def reflect_car_lights(self, layer, car, stretch, wet):
+        """The car's tail lights reflected in the road behind it (red streaks
+        running towards the camera), and a sheen where the headlights hit the
+        wet road ahead."""
+        lights = self.lights
+        cam = self.camera
+        s = LIGHT_MAP_SCALE
+        fx, fy = car.direction()
+        rx, ry = -fy, fx
+        if lights.reversing:
+            glow = self.white_glow
+        else:
+            strength = (0.45 if lights.headlights > 0.5 else 0.15) + 0.55 * lights.brake
+            glow = self.red_glows[min(3, int(strength * 3.99))]
+        for offset in (-9.25, 9.25):
+            side, depth, _ = cam.to_camera(car.x - fx * 26 + rx * offset, car.y - fy * 26 + ry * offset)
+            if depth > NEAR * 2:
+                x, _ = self.project(side, depth, 0)
+                mirror_y = HORIZON_Y + FOCAL * (CAMERA_HEIGHT + 10.5) / depth   # the light's mirror image
+                length = FOCAL * 16 * stretch / depth
+                image = self.scaled(glow, FOCAL * 7 / depth / s, length / s)
+                layer.blit(image, image.get_rect(center=(x / s, (mirror_y + length * 0.2 - HORIZON_Y) / s)),
+                           special_flags=pygame.BLEND_RGB_ADD)
+        if lights.headlights > 0.3 and wet > 0.2:
+            side, depth, _ = cam.to_camera(car.x + fx * 120, car.y + fy * 120)
+            if depth > NEAR * 2:
+                x, y = self.project(side, depth, 0)
+                size = FOCAL * 90 / depth / s
+                self.add_glow(layer, self.headlight_hotspot[2:], 0, (x / s, (y - HORIZON_Y) / s + size * 0.3),
+                              size, size * 1.3 * wet * lights.headlights)
 
     def draw_marker_ring(self, screen, marker, time):
         """A glowing circle painted on the road at the pickup or delivery spot."""
@@ -1004,8 +1326,9 @@ class Renderer:
     # Skid marks and tire smoke
     # ------------------------------------------------------------------
 
-    def update_effects(self, car, dt):
-        """Leave skid marks and puff out tire smoke while the tires skid.
+    def update_effects(self, car, dt, weather=None):
+        """Leave skid marks and puff out tire smoke while the tires skid, and
+        throw up spray from a wet road.
 
         Called once per game update, after the car has moved.
         """
@@ -1039,9 +1362,23 @@ class Renderer:
                 self.smoke.append([x, y, 5.0,
                                    car.vx * 0.3 + rng.uniform(-20, 20),
                                    car.vy * 0.3 + rng.uniform(-20, 20),
-                                   0.0, rng.uniform(0.9, 1.4), rng.uniform(7, 10)])
+                                   0.0, rng.uniform(0.9, 1.4), rng.uniform(7, 10), 1.0])
         else:
             self.smoke_timer = 0.0
+
+        # Spray: on a wet road the tires throw up a fine mist of water behind
+        # the car, which the tail lights light up red.
+        wet = weather.wetness if weather else 0.0
+        speed = abs(car.speed)
+        if wet > 0.3 and speed > 120:
+            self.spray_timer += dt * 24 * (wet - 0.3) / 0.7 * min(1.0, (speed - 120) / 250)
+            while self.spray_timer >= 1:
+                self.spray_timer -= 1
+                x, y = rng.choice(wheels)
+                self.smoke.append([x, y, 3.0,
+                                   car.vx * 0.55 + rng.uniform(-25, 25),
+                                   car.vy * 0.55 + rng.uniform(-25, 25),
+                                   0.0, rng.uniform(0.35, 0.6), rng.uniform(5, 8), 0.45])
         drag = 0.25 ** dt
         for puff in self.smoke:
             puff[0] += puff[3] * dt
@@ -1075,19 +1412,21 @@ class Renderer:
                 pygame.draw.polygon(screen, color, points)
 
     def draw_smoke(self, screen, puff):
-        """A soft puff of tire smoke. Close behind the car, the brake lights
-        light it up red."""
-        x, y, h, _, _, age, life, size = puff
+        """A soft puff of tire smoke (or water spray). Close behind the car,
+        the tail lights light it up red."""
+        x, y, h, _, _, age, life, size, puff_strength = puff
         side, depth, _ = self.camera.to_camera(x, y)
         t = age / life
         # Puffs fade as they get old, and also as the camera drives through
         # them (otherwise one would suddenly fill the whole screen).
-        strength = (1 - t) ** 1.5 * min(1.0, (depth - 20) / 80)
+        strength = puff_strength * (1 - t) ** 1.5 * min(1.0, (depth - 20) / 80)
         if strength < 0.06:
             return
         radius = size * (1 + 2.5 * t)          # it spreads out as it fades
         glows = self.smoke_glows
-        if self.lights.brake > 0.4 and math.hypot(x - self.car_rear[0], y - self.car_rear[1]) < 70:
+        spray = puff_strength < 1
+        lit = self.lights.brake > 0.4 or (spray and self.lights.headlights > 0.5)
+        if lit and math.hypot(x - self.car_rear[0], y - self.car_rear[1]) < 70:
             glows = self.red_smoke_glows
         image = self.scaled(glows[min(3, int(strength * 4))],
                             FOCAL * radius * 2 / depth, FOCAL * radius * 1.7 / depth)
@@ -1112,18 +1451,19 @@ class Renderer:
             if da < NEAR and db < NEAR:
                 continue
             depth = (max(da, NEAR) + max(db, NEAR)) / 2
-            haze = fog_amount(depth)
+            haze = self.fog(depth)
             points = self.project_polygon([(sa, da, 0), (sb, db, 0), (sb, db, top), (sa, da, top)])
             if not points:
                 continue
-            pygame.draw.polygon(screen, lerp_color(wall.color, FOG_COLOR, haze), points)
+            wall_color = wall.color if self.wall_shade >= 1 else shade(wall.color, self.wall_shade)
+            pygame.draw.polygon(screen, lerp_color(wall_color, self.fog_color, haze), points)
 
             # Faint line along the roof edge so the building's shape stands out.
             roof = self.project_segment((sa, da, top), (sb, db, top))
             if roof:
-                pygame.draw.line(screen, lerp_color(wall.edge, FOG_COLOR, haze), roof[0], roof[1], 2)
+                pygame.draw.line(screen, lerp_color(wall.edge, self.fog_color, haze), roof[0], roof[1], 2)
 
-            if depth > WINDOW_DISTANCE or not wall.windows:
+            if depth > self.window_distance or not wall.windows:
                 continue
             # Windows: work out where each one lands on the (slanted) wall.
             window_colors = {}
@@ -1139,11 +1479,11 @@ class Renderer:
                 if tv is None:
                     c = window_colors.get(color)
                     if c is None:
-                        c = window_colors[color] = lerp_color(color, FOG_COLOR, haze * 0.85)
+                        c = window_colors[color] = lerp_color(color, self.fog_color, haze * 0.85)
                 else:
                     # A TV: the blue light flickers as the picture changes.
                     flicker = 0.45 + 0.55 * abs(math.sin(time * 3.1 + tv) * math.sin(time * 7.3 + tv * 2))
-                    c = lerp_color(shade(color, flicker), FOG_COLOR, haze * 0.85)
+                    c = lerp_color(shade(color, flicker), self.fog_color, haze * 0.85)
                 bottom0 = HORIZON_Y + FOCAL * (CAMERA_HEIGHT - h0) / d0
                 top0 = HORIZON_Y + FOCAL * (CAMERA_HEIGHT - h1) / d0
                 bottom1 = HORIZON_Y + FOCAL * (CAMERA_HEIGHT - h0) / d1
@@ -1178,8 +1518,8 @@ class Renderer:
         s1, d1, _ = cam.to_camera(lamp.hx, lamp.hy)
         if d1 < NEAR * 2:
             return
-        haze = fog_amount(d0)
-        post = lerp_color(LAMP_POST_COLOR, FOG_COLOR, haze)
+        haze = self.fog(d0)
+        post = lerp_color(LAMP_POST_COLOR, self.fog_color, haze)
         base = self.project(s0, d0, 0)
         pole_top = self.project(s0, d0, LAMP_HEIGHT + 4)
         head = self.project(s1, d1, LAMP_HEIGHT)
@@ -1192,29 +1532,31 @@ class Renderer:
         if on:
             size = 2 * FOCAL * 70 / d1
             if size >= 8 and d1 < LAMP_HAZE_DISTANCE:
-                self.add_glow(screen, glows["wash"], d1, head, size, size)
+                # Rain in the air makes the haze around the lamp brighter.
+                wash = glows["rain wash" if self.weather.rain > 0.25 else "wash"]
+                self.add_glow(screen, wash, d1, head, size, size)
             core = 2 * FOCAL * 18 / d1
             if core >= 4:
                 self.add_glow(screen, glows["core"], d1, head, core, core * 0.8)
         bulb = lamp.color if on else (60, 50, 40)
         radius = max(1, int(FOCAL * 3.5 / d1))
-        pygame.draw.ellipse(screen, lerp_color(bulb, FOG_COLOR, haze * 0.5),
+        pygame.draw.ellipse(screen, lerp_color(bulb, self.fog_color, haze * 0.5),
                             (head[0] - radius * 1.4, head[1] - radius * 0.5,
                              radius * 2.8, radius * 1.2))
 
     def draw_tree(self, screen, tree):
         x, y, r, color = tree
         side, depth, _ = self.camera.to_camera(x, y)
-        haze = fog_amount(depth)
+        haze = self.fog(depth)
         crown_height = r * 1.6 + 12
         base = self.project(side, depth, 0)
         crown = self.project(side, depth, crown_height)
-        pygame.draw.line(screen, lerp_color(TRUNK_COLOR, FOG_COLOR, haze), base, crown,
+        pygame.draw.line(screen, lerp_color(TRUNK_COLOR, self.fog_color, haze), base, crown,
                          max(1, int(FOCAL * 3 / depth)))
         radius = max(1, int(FOCAL * r * 1.1 / depth))
-        pygame.draw.circle(screen, lerp_color(color, FOG_COLOR, haze), crown, radius)
+        pygame.draw.circle(screen, lerp_color(color, self.fog_color, haze), crown, radius)
         highlight = (crown[0] - radius * 0.3, crown[1] - radius * 0.3)
-        pygame.draw.circle(screen, lerp_color(shade(color, 1.3), FOG_COLOR, haze),
+        pygame.draw.circle(screen, lerp_color(shade(color, 1.3), self.fog_color, haze),
                            highlight, max(1, radius // 2))
 
     def draw_beacon(self, screen, marker):
@@ -1243,7 +1585,8 @@ class Renderer:
 
     def light_on_car(self, car):
         """How much light falls on the car: moonlight plus nearby streetlights."""
-        r, g, b = CAR_AMBIENT
+        moon = 1 - 0.35 * self.overcast()        # clouds hide the moon
+        r, g, b = (c * moon for c in CAR_AMBIENT)
         reach = 190
         for lamp in self.lamps:
             dx, dy = lamp.hx - car.x, lamp.hy - car.y

@@ -86,3 +86,15 @@ Every prompt given to the AI (Claude Code) for this project, word for word and i
     Preserve the existing camera, lighting, and environment. Do not remove any features that are already working.
 
     Keep everything in Python and Pygame, and test the changes to make sure the driving mechanics work properly.
+
+### Version 6: rain and changing weather
+
+19. Add a realistic rain system to Night Deliveries. Rain should fall across the screen with different intensities, and the road should appear wet and reflective.
+
+    Add subtle reflections from streetlights, headlights, and illuminated buildings on the road. Include occasional puddles and make the environment feel darker and more atmospheric during heavy rain.
+
+    The weather should change between clear nights, light rain, and heavy rain. Add a subtle windshield rain effect if appropriate for the current camera perspective.
+
+    Make sure the rain doesn’t interfere with driving controls or gameplay. Preserve all existing features and keep everything in Python and Pygame.
+
+    Focus on visual quality and performance, making the weather feel natural rather than overly exaggerated.

@@ -2,7 +2,18 @@
 
 A driving game made with Python and pygame, for my Computer Science with AI class (built by vibecoding).
 
-You drive a car around a small city at 2 AM, seen from a camera behind the car like a modern driving game. The city has roads with lane lines and crosswalks, tall buildings with scattered lit windows, parks with trees, and orange streetlights lining every road. Outside the light from your headlights and the streetlights, everything is dark. The car handles like a real (if forgiving) car: it has weight and momentum, its tires can lose grip, and it drifts a little in sharp turns. Everything is drawn with basic pygame shapes; there are no image files.
+You drive a car around a small city at 2 AM, seen from a camera behind the car like a modern driving game. The city has roads with lane lines and crosswalks, tall buildings with scattered lit windows, parks with trees, and orange streetlights lining every road. Outside the light from your headlights and the streetlights, everything is dark. The car handles like a real (if forgiving) car: it has weight and momentum, its tires can lose grip, and it drifts a little in sharp turns. The weather changes between clear nights, light rain and heavy rain, with wet, reflective roads and puddles. Everything is drawn with basic pygame shapes; there are no image files.
+
+## Weather
+
+- **It changes by itself** between clear nights, light rain and heavy rain, every minute or two. It changes gradually, like real weather: the clouds roll in first, then the rain starts, and the rain stops before the sky clears. Press **F** to pick the weather yourself (clear, light rain, heavy rain, then back to changing by itself). The current weather is shown above the speedometer.
+- **Rain** falls in 3D around the camera: close drops are long streaks and far ones are short, the wind slants them, and they stream towards you when you drive fast. At night you only see rain where light catches it, so the drops sparkle in your headlights and glow orange under the streetlights.
+- **Wet roads** look darker and reflect the lights: streetlights, lit shop windows and windows, the delivery beacon, your own tail lights (red streaks behind the car) and a sheen where your headlights hit the road. The far end of the road reflects the glow of the sky. A dry road reflects only faintly.
+- **Puddles** fill up while it rains (a few in light rain, more in heavy rain). They're darker than the road but reflect lights like mirrors, and raindrops make rings in them. After the rain stops, the road stays wet and the puddles take a few minutes to dry up.
+- **Heavy rain** is darker and moodier: clouds hide the moon and stars (and glow faintly orange from the city lights), the distance disappears into haze, the haze around the streetlights gets brighter, and drops splash on the road.
+- **Your car** throws up spray from a wet road, lit red by the tail lights.
+- **Drops on the lens:** the camera floats behind the car rather than inside it, so instead of a windshield, raindrops land on the camera lens. Each one shows a tiny upside-down picture of what's behind it, the way a real drop bends light. They slide off after a few seconds, faster when you drive fast.
+- The weather doesn't change the driving at all (the car handles exactly the same), the delivery beacon always shows through the haze, and the rain is drawn underneath the on-screen information.
 
 ## Driving
 
@@ -55,6 +66,7 @@ The compass at the top of the screen points towards the marker (straight up mean
 | 1, 2, 3 | Choose a delivery job |
 | X | Cancel the current job |
 | L | Headlights on/off |
+| F | Change the weather |
 | R | Reset the car |
 | H | Hide or show the controls |
 | Esc | Quit |
@@ -64,7 +76,8 @@ The compass at the top of the screen points towards the marker (straight up mean
 The files:
 
 - `main.py`: the game itself (city layout, car physics, delivery jobs, on-screen info)
-- `renderer3d.py`: draws the 3D view, the lighting, skid marks and tire smoke
+- `renderer3d.py`: draws the 3D view, the lighting, wet-road reflections, puddles, skid marks and tire smoke
+- `weather.py`: the changing weather and the falling rain
 
 The game logic still works on a flat 2D map, as if looking down from above. The renderer turns that map into a 3D view with **perspective projection**. A camera floats behind the car, and every point is placed on screen with:
 
@@ -94,3 +107,12 @@ The car's position and **velocity** (the direction and speed it's actually movin
 5. The car moves. If it would hit a building, it slides along the wall or bounces back.
 
 The pedals and steering wheel move towards what the keys ask for a little at a time, which smooths everything out. The body's tilt (pitch and roll) is a spring that is pulled towards how hard the car is braking, accelerating and turning. Long frames are split into shorter physics steps, so the car drives the same at any frame rate.
+
+## How the weather works
+
+`Weather` (in `weather.py`) keeps a few numbers between 0 and 1: how hard it's raining, how cloudy it is, how wet the road is and how full the puddles are. Each one moves slowly towards the value for the current weather. The rain can only be as heavy as the clouds allow, so clouds always come first. The road gets wet quickly but dries slowly.
+
+- **Raindrops** are points in the 3D world in front of the camera. Each frame they fall a little, and each one is drawn as a line from where it is to where it was a moment ago, compared to the camera. That's why they slant in the wind, stretch out when you drive fast and smear when you turn. A drop's brightness comes from the light map, the same picture that lights the road: a drop is as bright as the road underneath it.
+- **Reflections** are drawn as soft vertical streaks into a half-size picture. Each streak sits under the mirror image of its light: a light at height h appears as far below the bottom of its wall as it is above it. That picture is multiplied by a "shininess" picture (dim on a damp road, brighter on a wet one, brightest in puddles), stretched to full size and added to the road.
+- **Haze:** in rain, everything is drawn as if it were further away, so it fades into the haze sooner. Anything that would be completely lost in the haze isn't drawn at all, which also saves the time needed for the rain.
+- **Speed:** each part was timed. The slow approaches were replaced: rectangles drawn with blending, smooth stretching of pictures, and a see-through haze layer. In clear weather and heavy rain the game runs about as fast as before, and light rain costs a few milliseconds per frame.
