@@ -2,7 +2,17 @@
 
 A driving game made with Python and pygame, for my Computer Science with AI class (built by vibecoding).
 
-You drive a car around a small city at 2 AM, seen from a camera behind the car like a modern driving game. The city has roads with lane lines and crosswalks, tall buildings with scattered lit windows, parks with trees, and orange streetlights lining every road. Outside the light from your headlights and the streetlights, everything is dark. The car handles like a real (if forgiving) car: it has weight and momentum, its tires can lose grip, and it drifts a little in sharp turns. The weather changes between clear nights, light rain and heavy rain, with wet, reflective roads and puddles. Everything is drawn with basic pygame shapes; there are no image files.
+You drive a car around a small city at 2 AM, seen from a camera behind the car like a modern driving game. The city has roads with lane lines and crosswalks, tall buildings with scattered lit windows, parks with trees, and orange streetlights lining every road. Outside the light from your headlights and the streetlights, everything is dark. The car handles like a real (if forgiving) car: it has weight and momentum, its tires can lose grip, and it drifts a little in sharp turns. The weather changes between clear nights, light rain and heavy rain, with wet, reflective roads and puddles. A few other cars drive around the city too, stopping at traffic lights. Everything is drawn with basic pygame shapes; there are no image files.
+
+## Traffic
+
+- **Other cars:** it's 2 AM, so there aren't many, but there are a few kinds: ordinary cars, small hatchbacks, taxis (with a lit sign on the roof), delivery vans and box trucks, in different colors.
+- **How they drive:** they keep to the right-hand lane and leave a safe gap to the car in front. They slow down, stop and pull away smoothly, slow down for corners, and flash their blinkers before they turn. When a light turns green, they take a moment to react before moving off.
+- **Every driver is different:** some like to go faster, some leave more space, some pull away quicker, and some will risk a yellow light when others would stop (taxi drivers are always in a hurry). Everyone drives a little slower in the rain.
+- **Traffic lights** stand at every crossroads (the corners of the city don't need any). The two roads take turns: green, then yellow, then a moment with every light red so the crossroads can empty. Cars stop at the white stop line and wait for green. Like real traffic lights late at night, they notice waiting cars, including yours, and change for them. Cars turning left wait for oncoming traffic, and nobody drives into a crossroads that isn't clear.
+- **Bumps:** you can crash into other cars. Your car bounces off (a van or a truck pushes back much harder than a small car) and its body jolts. The other driver stops for a moment with the hazard lights flashing, then drives on. Other drivers brake for you and leave extra room behind your car.
+- **At night you see traffic by its lights:** headlights light up the road in front of each car, tail lights glow red (brighter when braking), and in the rain they reflect in the wet road, along with the red, yellow and green of the traffic lights. The minimap shows the other cars as grey dots.
+- Cars that drive far away from you are quietly moved to a road nearer to you, out of sight, so the streets around you never feel empty.
 
 ## Weather
 
@@ -78,6 +88,7 @@ The files:
 - `main.py`: the game itself (city layout, car physics, delivery jobs, on-screen info)
 - `renderer3d.py`: draws the 3D view, the lighting, wet-road reflections, puddles, skid marks and tire smoke
 - `weather.py`: the changing weather and the falling rain
+- `traffic.py`: the other cars, their drivers and the traffic lights
 
 The game logic still works on a flat 2D map, as if looking down from above. The renderer turns that map into a 3D view with **perspective projection**. A camera floats behind the car, and every point is placed on screen with:
 
@@ -116,3 +127,20 @@ The pedals and steering wheel move towards what the keys ask for a little at a t
 - **Reflections** are drawn as soft vertical streaks into a half-size picture. Each streak sits under the mirror image of its light: a light at height h appears as far below the bottom of its wall as it is above it. That picture is multiplied by a "shininess" picture (dim on a damp road, brighter on a wet one, brightest in puddles), stretched to full size and added to the road.
 - **Haze:** in rain, everything is drawn as if it were further away, so it fades into the haze sooner. Anything that would be completely lost in the haze isn't drawn at all, which also saves the time needed for the rain.
 - **Speed:** each part was timed. The slow approaches were replaced: rectangles drawn with blending, smooth stretching of pictures, and a see-through haze layer. In clear weather and heavy rain the game runs about as fast as before, and light rain costs a few milliseconds per frame.
+
+## How the traffic works
+
+The code is in `traffic.py`.
+
+- **Roads:** the city's roads are a grid of crossroads. A car's route is a chain of pieces: a straight lane along a road, then a path through the next crossroads (straight on, or a quarter circle into the road on the left or right), then the next lane, and so on. At every crossroads the driver picks a way to go, but never back the way they came. The car's position is just how far along its current piece it is.
+- **Driving:** each driver looks along their route for the nearest thing they might have to stop for: the car in front, your car, a red light, or a crossroads that isn't clear. Then they choose how hard to speed up or brake with the *Intelligent Driver Model*, a formula traffic engineers use to imitate real drivers:
+
+  ```
+  acceleration = a * (1 - (v / v0)^4 - (s* / s)^2)
+  s* = minimum gap + v * headway + (extra if closing in fast)
+  ```
+
+  `v` is the car's speed, `v0` the speed the driver would like to go, `s` the gap to whatever is ahead and `s*` the gap the driver would like. With an empty road the car speeds up smoothly towards `v0`; as the gap shrinks it brakes gently and stops a little way behind. Every driver has their own `v0`, headway, acceleration and reaction time.
+- **Traffic lights:** the two roads at a crossroads take turns. A road keeps its green until a car (or the player) turns up on the crossing road; then the light turns yellow, everything is red for a moment, and the other road gets green. To stop two cars getting in each other's way inside a crossroads, a car "books" it just before going in, and cars that would cross its path wait until it has left.
+- **Bumps:** each car is a rectangle. Two rectangles overlap only if their shadows overlap along each of their four edge directions (the *separating axis test*), which also gives the shortest way to push them apart. Your car is pushed out and bounces off; how hard depends on how heavy the other vehicle is.
+- **Speed:** the traffic adds about 2 milliseconds per frame. Distant traffic lights are drawn more simply (far away, only the light that's on is visible anyway), and the cars use simple box models like your car.

@@ -12,6 +12,7 @@ How the code is split up:
   * renderer3d.py - draws the city in 3D from behind the car, plus the
                     lighting, wet-road reflections, skid marks and tire smoke
   * weather.py    - the changing weather and the falling rain
+  * traffic.py    - the other cars, their drivers, and the traffic lights
 
 The game logic works on a flat 2D map (like looking down from above), and
 the renderer turns that map into the 3D view.
@@ -26,6 +27,7 @@ from collections import namedtuple
 import pygame
 
 from renderer3d import CarLights, Renderer, make_glow
+from traffic import Traffic
 from weather import RainEffects, Weather
 
 # ----------------------------------------------------------------------------
@@ -109,6 +111,27 @@ def draw_crosswalks(world, ix, iy, markings):
             for x in range(ix + 10, ix + ROAD_W - 10, stripe + gap):
                 stripes.append(pygame.Rect(x, y, stripe, depth))
     for rect in stripes:
+        pygame.draw.rect(world, CROSSWALK_COLOR, rect)
+        markings.append((rect, CROSSWALK_COLOR))
+
+
+def draw_stop_lines(world, i, j, markings):
+    """A line across each lane coming into the crossroads (i, j), just before
+    the crosswalk: where cars wait at a red light. The corners of the city
+    have no traffic lights, so they don't get any."""
+    roads = [(dx, dy) for dx, dy in ((1, 0), (0, 1), (-1, 0), (0, -1))
+             if 0 <= i - dx <= COLS and 0 <= j - dy <= ROWS]     # roads that lead in
+    if len(roads) < 3:
+        return
+    cx, cy = i * CELL + ROAD_W // 2, j * CELL + ROAD_W // 2
+    for dx, dy in roads:                 # (dx, dy) is the way the cars are heading
+        rx, ry = -dy, dx                 # their lane is on the right-hand side of the road
+        xs, ys = [], []
+        for along in (97, 100):
+            for across in (3, ROAD_W // 2 - 4):
+                xs.append(cx - dx * along + rx * across)
+                ys.append(cy - dy * along + ry * across)
+        rect = pygame.Rect(min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
         pygame.draw.rect(world, CROSSWALK_COLOR, rect)
         markings.append((rect, CROSSWALK_COLOR))
 
@@ -230,10 +253,11 @@ def build_city(seed=7):
             draw_lane_line(world, j * CELL + ROAD_W + 30, (j + 1) * CELL - 30,
                            i * CELL + ROAD_W // 2, False, markings)
 
-    # Crosswalks around every intersection.
+    # Crosswalks around every intersection, and stop lines for the traffic lights.
     for i in range(COLS + 1):
         for j in range(ROWS + 1):
             draw_crosswalks(world, i * CELL, j * CELL, markings)
+            draw_stop_lines(world, i, j, markings)
 
     # City blocks: a sidewalk all the way around, buildings or a park inside.
     for i in range(COLS):
@@ -766,6 +790,8 @@ class Game:
         self.weather = Weather("light")
         self.rain = RainEffects([b.rect for b in self.renderer.buildings], city.puddles,
                                 self.renderer.view_slope, (SCREEN_W, SCREEN_H))
+        # Other cars and the traffic lights (none start right next to the player).
+        self.traffic = Traffic(ROAD_W, CELL, COLS, ROWS, avoid=START)
         self.title_font = make_font(38, bold=True)
         self.font = make_font(18)
         self.big_font = make_font(28, bold=True)
@@ -817,7 +843,14 @@ class Game:
             self.show_message(self.weather.choose_next(), "Press F again to change the weather")
 
     def update(self, dt, throttle, steer, handbrake=False):
-        self.car.update(dt, throttle, steer, self.solids, handbrake)
+        # The player's car moves in short steps, checking for bumps with the
+        # traffic after each one, so it can't pass through another car even
+        # when a frame takes a while. Then the traffic drives on.
+        steps = max(1, int(dt * 60 + 0.5))
+        for _ in range(steps):
+            self.car.update(dt / steps, throttle, steer, self.solids, handbrake)
+            self.traffic.bump_player(self.car, self.solids)
+        self.traffic.update(dt, self.car, self.solids, self.renderer.camera, self.weather.rain)
         self.time += dt
         self.message_time = max(0.0, self.message_time - dt)
         self.update_mission()
@@ -869,7 +902,7 @@ class Game:
             label = ("DELIVER: " if self.has_package else "PICKUP: ") + target.name
             marker = (target.x, target.y, self.target_color(), label)
         self.renderer.draw(screen, self.car, marker, self.time, self.car_lights(),
-                           self.weather, self.rain)
+                           self.weather, self.rain, self.traffic)
 
         # ...then the flat information on top of it.
         self.draw_compass(screen)
@@ -1063,6 +1096,10 @@ class Game:
             target = self.target()
             radius = 6 + 2 * math.sin(self.time * 5)
             pygame.draw.circle(screen, self.target_color(), to_map(target.x, target.y), radius)
+
+        # The other cars are small grey dots.
+        for other in self.traffic.cars:
+            pygame.draw.circle(screen, (150, 150, 165), to_map(other.x, other.y), 2)
 
         # The car is a white arrow pointing the way it's facing.
         px, py = to_map(self.car.x, self.car.y)

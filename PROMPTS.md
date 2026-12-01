@@ -98,3 +98,17 @@ Every prompt given to the AI (Claude Code) for this project, word for word and i
     Make sure the rain doesn’t interfere with driving controls or gameplay. Preserve all existing features and keep everything in Python and Pygame.
 
     Focus on visual quality and performance, making the weather feel natural rather than overly exaggerated.
+
+### Version 7: traffic and traffic lights
+
+20. Add AI-controlled traffic to Night Deliveries to make the city feel more alive.
+
+    Introduce other vehicles that drive along the roads, follow traffic lanes, and maintain reasonable distances from each other. They should be able to slow down, stop, and accelerate naturally.
+
+    Add basic traffic lights at intersections so vehicles can stop at red lights and continue when they turn green.
+
+    Make sure other vehicles interact with the player’s car through basic collision detection. Add some variation in vehicle appearance, speed, and behavior so traffic doesn’t feel repetitive.
+
+    Keep the traffic relatively light because the game takes place late at night.
+
+    Preserve all existing features, including the camera, driving physics, lighting, and weather systems. Keep everything in Python and Pygame, and make sure the traffic system runs smoothly without significantly affecting performance.

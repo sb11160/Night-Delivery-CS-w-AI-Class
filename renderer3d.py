@@ -47,6 +47,12 @@ haze in the distance, puddles, and reflections in the wet road. Reflections
 are soft streaks of light painted into their own half-size picture, which is
 dimmed where the road is only damp, brightened in puddles, and then ADDED to
 the road before the buildings and the car are drawn on top.
+
+Traffic
+-------
+traffic.py draws the other cars and the traffic lights. The renderer asks it
+to add their headlights to the light map, their lights to the reflections,
+and the cars and lights themselves to the list of things drawn far to near.
 """
 
 import math
@@ -667,6 +673,10 @@ class Renderer:
         self.shop_lights = [light for b in self.buildings for light in b.shop_lights]
         self.trees = [(x, y, r, shade(c, 0.7)) for x, y, r, c in city.trees]
         self.lamps = [StreetLamp(x, y, dx, dy, rng) for x, y, dx, dy in city.lamps]
+        # The lamps sorted into squares of the map, to quickly find the ones near a car.
+        self.lamp_grid = {}
+        for lamp in self.lamps:
+            self.lamp_grid.setdefault((int(lamp.hx // 200), int(lamp.hy // 200)), []).append(lamp)
 
         # Pictures made once at the start.
         self.panorama, self.cloudy_panorama, self.px_per_degree = make_panorama(screen_w, rng)
@@ -813,12 +823,13 @@ class Renderer:
     # Drawing a frame
     # ------------------------------------------------------------------
 
-    def draw(self, screen, car, marker, time, lights, weather=None, rain=None):
+    def draw(self, screen, car, marker, time, lights, weather=None, rain=None, traffic=None):
         """Draw the whole 3D view.
 
         marker is None or (x, y, color, label); lights is a CarLights.
         weather says how rainy, cloudy and wet it is, and rain draws the
         raindrops (both from weather.py; without them it's a clear, dry night).
+        traffic draws the other cars and the traffic lights (traffic.py).
         """
         self.time = time
         self.lights = lights
@@ -826,8 +837,8 @@ class Renderer:
         self.set_fog()
         self.draw_sky(screen)
         self.draw_ground(screen)
-        self.light_ground(screen, car, marker)
-        self.draw_reflections(screen, car, marker)
+        self.light_ground(screen, car, marker, traffic)
+        self.draw_reflections(screen, car, marker, traffic)
         if rain:
             rain.draw_splashes(screen, self)
         if marker:
@@ -861,6 +872,8 @@ class Renderer:
             self.add_point_item(items, puff[0], puff[1], self.draw_smoke, puff, SKID_MARK_DISTANCE)
         car_distance = math.hypot(car.x - cam.x, car.y - cam.y)
         items.append((car_distance, self.draw_car, car))
+        if traffic:
+            traffic.add_items(self, items, car)
         # The rain: drops behind the car are drawn before it (so it hides
         # them), and drops between the camera and the car are drawn last.
         if rain:
@@ -986,7 +999,7 @@ class Renderer:
             return None
         return self.project_polygon(corners)
 
-    def light_ground(self, screen, car, marker):
+    def light_ground(self, screen, car, marker, traffic=None):
         """Build the light map for the road, then use it to light the road."""
         lm = self.light_map
         lm.blit(self.moonlight, (0, 0))
@@ -1005,6 +1018,8 @@ class Renderer:
             self.ground_glow(lm, self.colored_pool(color), x, y, 60)
         if marker:
             self.ground_glow(lm, self.colored_pool(marker[2]), marker[0], marker[1], 85)
+        if traffic:
+            traffic.light_road(self, lm)       # other cars' headlights and tail lights
 
         fx, fy = car.direction()
         lights = self.lights
@@ -1051,6 +1066,25 @@ class Renderer:
             return
         corners = [cam.to_camera(x + dx, y + dy) for dx, dy in
                    ((-radius, -radius), (radius, -radius), (radius, radius), (-radius, radius))]
+        self.glow_over(target, levels, corners, center_depth)
+
+    def ground_beam(self, target, levels, x, y, fx, fy, length, width):
+        """Light thrown forwards along the road, like a car's headlights: a
+        soft glow stretched over a strip that starts at (x, y), points along
+        (fx, fy) and gets wider further out."""
+        cam = self.camera
+        side, depth, _ = cam.to_camera(x + fx * length / 2, y + fy * length / 2)
+        if depth > GROUND_DISTANCE or depth < -length or abs(side) > depth * self.view_slope + length:
+            return
+        rx, ry = -fy, fx
+        corners = [cam.to_camera(x + fx * a + rx * s, y + fy * a + ry * s) for a, s in
+                   ((0, -width * 0.3), (0, width * 0.3), (length, width / 2), (length, -width / 2))]
+        self.glow_over(target, levels, corners, depth)
+
+    def glow_over(self, target, levels, corners, depth):
+        """Stretch a glow over the part of the (half-size) light map that a
+        patch of road covers. corners are the patch's corners as seen from
+        the camera, and depth (how far away it is) picks the glow's strength."""
         if max(d for _, d, _ in corners) < NEAR:
             return
         if self.off_to_one_side(corners):
@@ -1066,7 +1100,7 @@ class Renderer:
         visible = area.clip(target.get_rect())
         if visible.width < 2 or visible.height < 2:
             return
-        level = min(len(levels) - 1, int(self.fog(center_depth) * len(levels)))
+        level = min(len(levels) - 1, int(self.fog(depth) * len(levels)))
         glow = levels[level]
         if area.width > target.get_width() * 1.3 or area.height > target.get_height() * 1.6:
             # Very close light: stretching the whole glow would make a huge image,
@@ -1129,9 +1163,10 @@ class Renderer:
             self.ground_glow(light_map, self.headlight_hotspot,
                              car.x + fx * 110, car.y + fy * 110, 85)
 
-    def draw_reflections(self, screen, car, marker):
+    def draw_reflections(self, screen, car, marker, traffic=None):
         """Reflections in the road: streetlights, lit windows and shop fronts,
-        the delivery beacon and the car's own lights.
+        the delivery beacon, the car's own lights, and the other cars and
+        traffic lights.
 
         A wet road isn't a perfect mirror: it smears every light into a long
         streak, below where the light is. The streaks are painted into a
@@ -1177,6 +1212,8 @@ class Renderer:
                 self.add_glow(layer, self.colored_pool(marker[2]), depth,
                               (x / s, (base_y + length * 0.5 - HORIZON_Y) / s), FOCAL * 18 / depth / s, length / s)
         self.reflect_car_lights(layer, car, stretch, wet)
+        if traffic:
+            traffic.reflect(self, layer, stretch)
 
         # How shiny the road is: a little when dry, more when wet, puddles most.
         mask = self.reflection_mask
@@ -1587,17 +1624,17 @@ class Renderer:
         """How much light falls on the car: moonlight plus nearby streetlights."""
         moon = 1 - 0.35 * self.overcast()        # clouds hide the moon
         r, g, b = (c * moon for c in CAR_AMBIENT)
-        reach = 190
-        for lamp in self.lamps:
-            dx, dy = lamp.hx - car.x, lamp.hy - car.y
-            if abs(dx) > reach or abs(dy) > reach:
-                continue
-            d = math.hypot(dx, dy)
-            if d < reach:
-                k = (1 - d / reach) ** 2 * 1.1 * lamp.brightness(self.time)
-                r += lamp.color[0] / 255 * k
-                g += lamp.color[1] / 255 * k
-                b += lamp.color[2] / 255 * k
+        reach = 190                              # (less than the 200-pixel squares of lamp_grid)
+        gx, gy = int(car.x // 200), int(car.y // 200)
+        for cell in ((gx - 1, gy - 1), (gx, gy - 1), (gx + 1, gy - 1), (gx - 1, gy), (gx, gy),
+                     (gx + 1, gy), (gx - 1, gy + 1), (gx, gy + 1), (gx + 1, gy + 1)):
+            for lamp in self.lamp_grid.get(cell, ()):
+                d = math.hypot(lamp.hx - car.x, lamp.hy - car.y)
+                if d < reach:
+                    k = (1 - d / reach) ** 2 * 1.1 * lamp.brightness(self.time)
+                    r += lamp.color[0] / 255 * k
+                    g += lamp.color[1] / 255 * k
+                    b += lamp.color[2] / 255 * k
         return min(r, 1.4), min(g, 1.4), min(b, 1.4)
 
     def draw_car(self, screen, car):
