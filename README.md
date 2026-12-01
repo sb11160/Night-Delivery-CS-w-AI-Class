@@ -2,7 +2,27 @@
 
 A driving game made with Python and pygame, for my Computer Science with AI class (built by vibecoding).
 
-You drive a car around a small city at 2 AM, seen from a camera behind the car like a modern driving game. The city has roads with lane lines and crosswalks, tall buildings with scattered lit windows, parks with trees, and orange streetlights lining every road. Outside the light from your headlights and the streetlights, everything is dark. The car handles like a real (if forgiving) car: it has weight and momentum, its tires can lose grip, and it drifts a little in sharp turns. The weather changes between clear nights, light rain and heavy rain, with wet, reflective roads and puddles. A few other cars drive around the city too, stopping at traffic lights. The money you earn from deliveries can be spent on upgrades for your car at Midnight Motors, the city's garage. Everything is drawn with basic pygame shapes; there are no image files.
+You drive a car around a small city at 2 AM, seen from a camera behind the car like a modern driving game. The city has roads with lane lines and crosswalks, tall buildings with scattered lit windows, parks with trees, and orange streetlights lining every road. Outside the light from your headlights and the streetlights, everything is dark. The car handles like a real (if forgiving) car: it has weight and momentum, its tires can lose grip, and it drifts a little in sharp turns. The weather changes between clear nights, light rain and heavy rain, with wet, reflective roads and puddles. A few other cars drive around the city too, stopping at traffic lights. The money you earn from deliveries can be spent on upgrades for your car at Midnight Motors, the city's garage. The game starts on a home screen, and your progress is saved automatically, so you can carry on where you left off. Everything is drawn with basic pygame shapes; there are no image files.
+
+## Home screen and saving
+
+The game starts on a **home screen**. Behind the title, the city carries on at night: a camera glides slowly round the streets, past the traffic, the traffic lights and the garage, in whatever the weather is doing. There are three buttons:
+
+1. **Continue** loads your saved game and puts you back where you were: same money, deliveries, upgrades, job and spot in the city. It shows what's in the save, for example "$435 · 12 deliveries · 3 upgrades (saved today at 22:41)". If there's no saved game yet, it's greyed out and can't be chosen.
+2. **New Game** starts again from the beginning: $0, no deliveries, and a car with no upgrades, at the starting spot. If you already have a saved game, it asks first ("Start a new game? Your saved game will be replaced"), with **No** picked to be safe.
+3. **Quit** closes the game.
+
+Choose with W/S or the arrow keys and Enter, or with the mouse.
+
+**Saving is automatic.** The game saves after every delivery, after buying an upgrade, when you take, pick up or cancel a job, when you drive out of the garage, every minute while you drive, when you press Esc to go back to the home screen, and when you close the window. A small "Progress saved" note appears at the bottom of the screen. The save remembers:
+
+- your money, completed deliveries and all the money you've ever earned
+- the upgrades you've bought at the garage
+- the job you're doing (and whether the package is already in the car), and the jobs on offer
+- where your car is, and how long you've played
+- whether the headlights are on, and the weather if you picked one with F
+
+The save is a JSON file called `savegame.json` in the game's folder. It isn't part of the project on GitHub (it's in `.gitignore`), because it belongs to whoever is playing. If it gets damaged, the home screen says so, Continue can't be used, and New Game replaces it.
 
 ## The garage
 
@@ -97,7 +117,7 @@ The compass at the top of the screen points towards the marker (straight up mean
 | F | Change the weather |
 | R | Reset the car |
 | H | Hide or show the controls |
-| Esc | Quit (in the garage: drive out) |
+| Esc | Save and go back to the home screen (in the garage: drive out) |
 
 In the garage: W/S or Up/Down to choose an upgrade, Enter or Space to buy it, 1 to 4 to pick one, or point and click with the mouse.
 
@@ -110,6 +130,9 @@ The files:
 - `weather.py`: the changing weather and the falling rain
 - `traffic.py`: the other cars, their drivers and the traffic lights
 - `garage.py`: Midnight Motors: the upgrades, the garage menu and the garage in the 3D view
+- `home.py`: the home screen, with the live city behind it
+- `savegame.py`: reading and writing the save file
+- `ui.py`: the neon writing and panels that the home screen and the garage share
 
 The game logic still works on a flat 2D map, as if looking down from above. The renderer turns that map into a 3D view with **perspective projection**. A camera floats behind the car, and every point is placed on screen with:
 
@@ -174,3 +197,30 @@ The code is in `garage.py`.
 - **The effects shown in the menu are measured, not made up.** The garage test-drives a copy of your car, with the upgrades you'd have, on an endless empty road: flat out to find the top speed and the time to 80 km/h, and braking hard from 100 km/h to find the stopping distance. Each result is remembered, so it's only measured once.
 - **Going in:** every frame, the game checks whether your car is inside the blue box and almost stopped. While the menu is open, the rest of the game (your car, the traffic, the weather) waits, and the street you were on is kept, darkened, behind the menu.
 - **The garage in 3D:** the workshop doorway, the car on the lift and the sign panel are added to the building's wall as extra "windows", so the renderer draws them, and their reflections in the wet road, like any other window. The neon signs are pictures of glowing letters, squeezed to the size the wall has on screen, and added to the picture so they glow.
+
+## How saving works
+
+- **What's saved:** `Game.save_data()` in `main.py` turns the progress into a dictionary, and `savegame.py` writes it to `savegame.json` as JSON (plain text you can open and read). It looks like this:
+
+  ```json
+  {
+    "money": 435,
+    "deliveries": 12,
+    "total_earned": 1020,
+    "play_time": 1834.5,
+    "upgrades": {"engine": 2, "accel": 0, "handling": 0, "brakes": 1},
+    "spent_at_garage": 280,
+    "job": {"cargo": "Pizza", "pickup": "Luigi's Pizza", "dropoff": "Sunset Hotel", "reward": 45, "has_package": true},
+    "job_offers": [...],
+    "car": {"x": 1030.0, "y": 1300.0, "angle": 90.0},
+    "headlights": true,
+    "weather": "auto",
+    "version": 1,
+    "saved_at": "2026-12-01T22:41:07"
+  }
+  ```
+
+  Jobs are saved by the names of their places, and looked up again when loading.
+- **Saving safely:** the new save is written to a temporary file first, which then replaces the old one in one go. If the game crashed halfway through saving, the old save would still be there.
+- **Loading carefully:** `Game.load_save()` checks every value. Anything missing, broken or impossible (like negative money, an upgrade level above 3, a place that doesn't exist, or a car inside a building) gets the value a new game would have, so an edited or damaged save can't crash the game. The upgrades are applied to the car's physics again, exactly as if you'd just bought them.
+- **The home screen** (`home.py`) uses a second, separate copy of the city that never saves. A camera follows a loop of streets with rounded corners, and the renderer draws the city without a player's car. `App` in `main.py` switches between the home screen and the game.

@@ -14,6 +14,9 @@ How the code is split up:
   * weather.py    - the changing weather and the falling rain
   * traffic.py    - the other cars, their drivers, and the traffic lights
   * garage.py     - Midnight Motors, the garage where you buy car upgrades
+  * home.py       - the home screen (Continue, New Game, Quit)
+  * savegame.py   - saving your progress to a JSON file, and loading it
+  * ui.py         - neon writing and panels shared by the menus
 
 The game logic works on a flat 2D map (like looking down from above), and
 the renderer turns that map into the 3D view.
@@ -27,8 +30,10 @@ from collections import namedtuple
 
 import pygame
 
-from garage import Garage, GarageSpot
+from garage import UPGRADES, Garage, GarageSpot, apply_upgrades
+from home import CityBackdrop, HomeScreen
 from renderer3d import CarLights, Renderer, make_glow
+from savegame import SaveFile, summary
 from traffic import Traffic
 from weather import RainEffects, Weather
 
@@ -417,20 +422,24 @@ DESTINATIONS = [
 
 PICKUP_PLACES = [(Place(name, *curb_spot(*spot)), cargo) for name, cargo, spot in SHOPS]
 DROPOFF_PLACES = [Place(name, *curb_spot(*spot)) for name, spot in DESTINATIONS]
+# The same places, found by their names (a saved game stores jobs by place names).
+PICKUP_BY_NAME = {place.name: (place, cargo) for place, cargo in PICKUP_PLACES}
+DROPOFF_BY_NAME = {place.name: place for place in DROPOFF_PLACES}
+
+
+def job_reward(pickup, dropoff):
+    """Longer trips pay more: the reward grows with the distance between the
+    pickup and the destination, rounded to the nearest $5."""
+    distance = abs(pickup.x - dropoff.x) + abs(pickup.y - dropoff.y)
+    return 5 * round((15 + distance / 50) / 5)
 
 
 def make_job_offers(rng, count=3):
-    """Make `count` random jobs, each starting at a different shop.
-
-    Longer trips pay more: the reward grows with the distance between the
-    pickup and the destination, rounded to the nearest $5.
-    """
+    """Make `count` random jobs, each starting at a different shop."""
     offers = []
     for pickup, cargo in rng.sample(PICKUP_PLACES, count):
         dropoff = rng.choice(DROPOFF_PLACES)
-        distance = abs(pickup.x - dropoff.x) + abs(pickup.y - dropoff.y)
-        reward = 5 * round((15 + distance / 50) / 5)
-        offers.append(Job(cargo, pickup, dropoff, reward))
+        offers.append(Job(cargo, pickup, dropoff, job_reward(pickup, dropoff)))
     return offers
 
 
@@ -457,6 +466,33 @@ def make_job_offers(rng, count=3):
 #     (it turns a little wider).
 #   * The pedals and the steering wheel move smoothly rather than instantly,
 #     and the body leans on its springs (the renderer draws that).
+
+def whole_number(value, default):
+    """A whole number from the save file, never below zero (or `default` if it isn't a number)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return default
+    return max(0, int(value))
+
+
+def number(value, default):
+    """A number from the save file (or `default` if it isn't a number)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return default
+    return float(value)
+
+
+def saved_job(data):
+    """A job from the save file, or None if it's missing or doesn't make sense.
+    (The reward is worked out again from the places, the same way as always.)"""
+    if not isinstance(data, dict) or not isinstance(data.get("pickup"), str) \
+            or not isinstance(data.get("dropoff"), str):
+        return None
+    shop, dropoff = PICKUP_BY_NAME.get(data["pickup"]), DROPOFF_BY_NAME.get(data["dropoff"])
+    if shop is None or dropoff is None:
+        return None
+    pickup, cargo = shop
+    return Job(cargo, pickup, dropoff, job_reward(pickup, dropoff))
+
 
 def move_towards(value, target, step):
     """Move value towards target by at most step."""
@@ -800,10 +836,17 @@ class Game:
         ("Garage", "Stop in the blue box"),
         ("R", "Reset car"),
         ("H", "Hide this help"),
-        ("Esc", "Quit"),
+        ("Esc", "Save, back to home screen"),
     ]
+    AUTOSAVE_EVERY = 60.0        # seconds of driving between automatic saves
 
-    def __init__(self):
+    def __init__(self, save_file=None):
+        """save_file is where progress is saved (a SaveFile from savegame.py).
+        Without one, nothing is saved: the home screen's city and the tests
+        use games like that."""
+        self.save_file = save_file
+        self.saved_note = 0.0            # seconds left to show "Progress saved"
+        self.autosave_timer = 0.0
         city = build_city()
         self.world, self.solids = city.image, city.solids
         self.building_rects = [rect for rect, _, _ in city.buildings]
@@ -835,6 +878,7 @@ class Game:
         self.rng = random.Random()
         self.money = 0
         self.deliveries = 0
+        self.total_earned = 0        # all the money ever earned from deliveries
         self.job_offers = make_job_offers(self.rng)
         self.job = None              # the job being worked on right now
         self.has_package = False     # True once the package is in the car
@@ -854,7 +898,9 @@ class Game:
     def handle_key(self, key):
         if self.garage.open:
             # In the garage the keys work the menu (buying uses the money from deliveries).
+            owned = self.garage.upgrades_owned()
             self.money = self.garage.handle_key(key, self.money, self.car)
+            self.after_garage(owned)
             return
         if key == pygame.K_r:
             self.car.reset()
@@ -877,13 +923,24 @@ class Game:
 
     def handle_mouse(self, event):
         if self.garage.open:
+            owned = self.garage.upgrades_owned()
             self.money = self.garage.handle_mouse(event, self.money, self.car)
+            self.after_garage(owned)
+
+    def after_garage(self, owned_before):
+        """Save after buying an upgrade, and when driving out of the garage."""
+        if self.garage.upgrades_owned() != owned_before or not self.garage.open:
+            self.save()
 
     def update(self, dt, throttle, steer, handbrake=False):
+        self.saved_note = max(0.0, self.saved_note - dt)
         if self.garage.open:
             # The game waits while you're in the garage.
             self.garage.update(dt)
             return
+        self.autosave_timer += dt
+        if self.autosave_timer >= self.AUTOSAVE_EVERY:
+            self.save(quietly=True)      # (this also remembers where the car is)
         # The player's car moves in short steps, checking for bumps with the
         # traffic after each one, so it can't pass through another car even
         # when a frame takes a while. Then the traffic drives on.
@@ -952,6 +1009,18 @@ class Game:
         self.draw_minimap(screen)
         self.draw_mission_panel(screen)
         self.draw_message(screen)
+        self.draw_saved_note(screen)
+
+    def draw_saved_note(self, screen):
+        """A small note at the bottom of the screen for a moment after saving."""
+        if self.saved_note <= 0:
+            return
+        text = self.small_font.render("Progress saved", True, MONEY_COLOR)
+        box = text.get_rect(midbottom=(SCREEN_W // 2, SCREEN_H - 14)).inflate(20, 8)
+        panel = pygame.Surface(box.size, pygame.SRCALPHA)
+        panel.fill((0, 0, 0, int(170 * min(1.0, self.saved_note))))
+        screen.blit(panel, box)
+        screen.blit(text, text.get_rect(center=box.center))
 
     def draw_view(self, screen):
         """The 3D view of the city, the car, the traffic, the garage and the current marker."""
@@ -1044,11 +1113,13 @@ class Game:
         self.has_package = False
         self.show_message(f"Job accepted: {self.job.cargo} (${self.job.reward})",
                           f"Pick it up at {self.job.pickup.name} (green marker)")
+        self.save()
 
     def cancel_job(self):
         self.job = None
         self.has_package = False
         self.show_message("Job cancelled", "Choose another job with 1, 2 or 3")
+        self.save()
 
     def target(self):
         """The place the player should drive to next (None if no job)."""
@@ -1073,16 +1144,97 @@ class Game:
                               f"Deliver it to {job.dropoff.name} (orange marker)")
         else:
             self.money += job.reward
+            self.total_earned += job.reward
             self.deliveries += 1
             self.job = None
             self.has_package = False
             self.job_offers = make_job_offers(self.rng)
             self.show_message(f"Delivered!  +${job.reward}",
                               "New jobs are ready: press 1, 2 or 3")
+        self.save()                  # (after picking up the package, and after delivering it)
 
     def show_message(self, text, detail=""):
         self.message = (text, detail)
         self.message_time = 3.5
+
+    # ------------------------------------------------------------------
+    # Saving and loading (the file itself is handled by savegame.py)
+    # ------------------------------------------------------------------
+
+    def save(self, quietly=False):
+        """Save the progress, if this game has a save file. Returns True if it worked."""
+        self.autosave_timer = 0.0
+        if self.save_file is None:
+            return False
+        try:
+            self.save_file.save(self.save_data())
+        except OSError:
+            self.show_message("Couldn't save the game", "Is the game's folder read-only?")
+            return False
+        if not quietly:
+            self.saved_note = 2.0
+        return True
+
+    def save_data(self):
+        """Everything worth keeping between games, as a dictionary for the JSON save file."""
+        def job_data(job):
+            return {"cargo": job.cargo, "pickup": job.pickup.name, "dropoff": job.dropoff.name,
+                    "reward": job.reward}
+
+        return {
+            "money": self.money,
+            "deliveries": self.deliveries,
+            "total_earned": self.total_earned,
+            "play_time": round(self.time, 1),
+            "upgrades": dict(self.garage.levels),
+            "spent_at_garage": self.garage.spent,
+            "job": None if self.job is None else dict(job_data(self.job), has_package=self.has_package),
+            "job_offers": [job_data(job) for job in self.job_offers],
+            "car": {"x": round(self.car.x, 1), "y": round(self.car.y, 1), "angle": round(self.car.angle, 1)},
+            "headlights": self.headlights_on,
+            "weather": "auto" if self.weather.auto else self.weather.kind,
+        }
+
+    def load_save(self, data):
+        """Carry on from a saved game (a dictionary from the save file).
+
+        Every value is checked: anything missing or broken (for example
+        after editing the file by hand) gets the value a new game would have.
+        """
+        self.money = whole_number(data.get("money"), 0)
+        self.deliveries = whole_number(data.get("deliveries"), 0)
+        self.total_earned = whole_number(data.get("total_earned"), self.money)
+        self.time = number(data.get("play_time"), 0.0)
+
+        # Garage upgrades: set the car's physics again to match.
+        upgrades = data.get("upgrades") if isinstance(data.get("upgrades"), dict) else {}
+        for upgrade in UPGRADES:
+            self.garage.levels[upgrade.key] = min(upgrade.max_level, whole_number(upgrades.get(upgrade.key), 0))
+        apply_upgrades(self.car, self.garage.levels)
+        self.garage.spent = whole_number(data.get("spent_at_garage"), 0)
+
+        # The job in progress, and the jobs on offer.
+        offers = data.get("job_offers") if isinstance(data.get("job_offers"), list) else []
+        offers = [job for job in map(saved_job, offers) if job]
+        self.job_offers = offers if len(offers) == 3 else make_job_offers(self.rng)
+        self.job = saved_job(data.get("job"))
+        self.has_package = bool(self.job and data["job"].get("has_package") is True)
+
+        # The car goes back where it was, if that's on the road.
+        car = data.get("car") if isinstance(data.get("car"), dict) else {}
+        x, y = number(car.get("x"), -1.0), number(car.get("y"), -1.0)
+        angle = number(car.get("angle"), 0.0) % 360
+        if not self.car.collides(x, y, angle, self.solids):
+            self.car.x, self.car.y, self.car.angle = x, y, angle
+        self.renderer.camera.follow(self.car, 0, self.camera_blocked, snap=True)
+        if self.garage.spot.bay.collidepoint(self.car.x, self.car.y):
+            self.garage.ready = False     # parked in the garage's bay: drive out before it opens again
+
+        # Settings: the headlights, and the weather if you picked one with F.
+        self.headlights_on = data.get("headlights") is not False
+        if data.get("weather") in Weather.NAMES:
+            self.weather.set_now(data["weather"])
+        self.show_message("Welcome back!", summary(self.save_data()))
 
     # ------------------------------------------------------------------
     # Drawing the missions
@@ -1228,33 +1380,99 @@ class Game:
             y += p.get_height() + 6
 
 
+class App:
+    """The whole program: the home screen first, then the game once you've
+    chosen Continue or New Game. Esc while driving saves and goes back to
+    the home screen; closing the window saves too."""
+
+    def __init__(self, screen, save_file):
+        self.screen = screen
+        self.save_file = save_file
+        # The city behind the home screen is a game of its own, which never saves.
+        backdrop = CityBackdrop(Game(), CELL, ROAD_W)
+        self.home = HomeScreen(save_file, backdrop, (SCREEN_W, SCREEN_H))
+        self.game = None             # the game being played (None on the home screen)
+        self.waiting = None          # "continue" or "new": done next frame, after "Loading..." shows
+        self.running = True
+
+    def handle_event(self, event):
+        if event.type == pygame.QUIT:
+            self.quit()
+        elif self.game is None:
+            choice = self.home.handle_event(event)
+            if choice == "quit":
+                self.quit()
+            elif choice in ("continue", "new"):
+                self.waiting = choice
+                self.home.loading = "Loading your game..." if choice == "continue" else "Starting a new game..."
+        elif event.type == pygame.KEYDOWN:
+            if event.key == pygame.K_ESCAPE and not self.game.garage.open:
+                self.back_to_home()
+            else:
+                self.game.handle_key(event.key)      # (in the garage, Esc drives back out)
+        elif event.type in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN):
+            self.game.handle_mouse(event)
+
+    def update(self, dt, keys):
+        if self.waiting:
+            choice, self.waiting = self.waiting, None
+            if choice == "continue":
+                self.continue_game()
+            else:
+                self.new_game()
+        elif self.game is None:
+            self.home.update(dt)
+        else:
+            throttle, steer, handbrake = read_controls(keys)
+            self.game.update(dt, throttle, steer, handbrake)
+
+    def draw(self):
+        if self.game is None:
+            self.home.draw(self.screen)
+        else:
+            self.game.draw(self.screen)
+
+    def continue_game(self):
+        """Carry on from the saved game."""
+        data = self.save_file.load()
+        if data is None:             # (the save has gone since the home screen looked)
+            self.home.refresh()
+            return
+        self.game = Game(self.save_file)
+        self.game.load_save(data)
+
+    def new_game(self):
+        """A fresh game: $0, no deliveries, no upgrades. It's saved straight
+        away, replacing the old save (the home screen has already asked)."""
+        self.game = Game(self.save_file)
+        self.game.save(quietly=True)
+
+    def back_to_home(self):
+        self.game.save()
+        self.game = None
+        self.home.refresh()
+
+    def quit(self):
+        if self.game is not None:
+            self.game.save()
+        self.running = False
+
+
 def main():
     pygame.init()
     screen = pygame.display.set_mode((SCREEN_W, SCREEN_H))
     pygame.display.set_caption("Night Deliveries")
     clock = pygame.time.Clock()
-    game = Game()
+    app = App(screen, SaveFile())
 
-    running = True
-    while running:
+    while app.running:
         # Time since the last frame, in seconds (capped so a hiccup can't
         # make the car jump through a wall).
         dt = min(clock.tick(FPS) / 1000, 0.05)
-
         for event in pygame.event.get():
-            if event.type == pygame.QUIT:
-                running = False
-            elif event.type == pygame.KEYDOWN:
-                if event.key == pygame.K_ESCAPE and not game.garage.open:
-                    running = False
-                else:
-                    game.handle_key(event.key)      # (in the garage, Esc drives back out)
-            elif event.type in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN):
-                game.handle_mouse(event)
-
-        throttle, steer, handbrake = read_controls(pygame.key.get_pressed())
-        game.update(dt, throttle, steer, handbrake)
-        game.draw(screen)
+            app.handle_event(event)
+        app.update(dt, pygame.key.get_pressed())
+        app.draw()
         pygame.display.flip()
 
     pygame.quit()

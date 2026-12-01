@@ -128,3 +128,18 @@ Every prompt given to the AI (Claude Code) for this project, word for word and i
     Use Python and Pygame only. Examine the existing code before implementing this so that upgrades integrate with the current car physics and money system.
 
 22. Try again
+
+### Version 9: home screen and saved games
+
+23. Create a proper home screen for Night Deliveries that appears whenever the game is launched.
+    The home screen should have the game title and a visually appealing nighttime city background. Include three options:
+
+    1. Continue: Loads the player’s previously saved progress and returns them to the game.
+    2. New Game: Starts a fresh game with the original starting money, car, and progress.
+    3. Quit: Closes the game.
+
+    Implement a save system using JSON that remembers the player’s money, completed deliveries, car upgrades, and other important progress.
+    Automatically save progress when appropriate, such as after completing deliveries or purchasing upgrades.
+    If no saved game exists, make the Continue option unavailable. Add a confirmation before starting a new game if existing saved progress would be overwritten.
+    Make the home screen visually consistent with the nighttime atmosphere of Night Deliveries. Ensure the existing gameplay, camera, driving physics, and other features continue working.
+    Use Python and Pygame, and keep the code organized. Test that saving, loading, and starting a new game all work correctly.

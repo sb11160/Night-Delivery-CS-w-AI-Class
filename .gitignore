@@ -1,2 +1,6 @@
 __pycache__/
 *.pyc
+
+# Saved games belong to whoever is playing, not to the project
+savegame.json
+savegame.json.tmp

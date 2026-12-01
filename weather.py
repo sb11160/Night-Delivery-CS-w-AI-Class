@@ -101,6 +101,15 @@ class Weather:
             return self.rng.choice(["clear", "heavy"])
         return "light"
 
+    def set_now(self, kind):
+        """Switch to this weather straight away and keep it (used when
+        loading a saved game where the weather was picked with F)."""
+        self.auto, self.kind = False, kind
+        self.rain, self.clouds = self.RAIN[kind], self.CLOUDS[kind]
+        raining = self.rain > 0
+        self.wetness = min(1.0, 0.6 + 0.5 * self.rain) if raining else 0.0
+        self.puddles = 0.35 + 0.65 * self.rain if raining else 0.0
+
     def choose_next(self):
         """The F key: clear -> light rain -> heavy rain -> changes by itself."""
         if self.auto:

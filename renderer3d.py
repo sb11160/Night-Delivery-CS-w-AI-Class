@@ -834,6 +834,7 @@ class Renderer:
         raindrops (both from weather.py; without them it's a clear, dry night).
         extras are other things in the city with their own drawing code: the
         traffic (traffic.py) and the garage (garage.py). See the top of this file.
+        car can be None: the home screen shows the city without the player's car.
         """
         self.time = time
         self.lights = lights
@@ -850,7 +851,9 @@ class Renderer:
                 extra.draw_road_marks(screen, self)
         if marker:
             self.draw_marker_ring(screen, marker, time)
-        self.find_headlight_splash(car)
+        self.splash = None
+        if car is not None:
+            self.find_headlight_splash(car)
 
         # Everything that stands up off the road, sorted far to near.
         cam = self.camera
@@ -873,12 +876,15 @@ class Renderer:
             self.add_point_item(items, tree[0], tree[1], self.draw_tree, tree, self.view_distance)
         if marker:
             self.add_point_item(items, marker[0], marker[1], self.draw_beacon, marker, VIEW_DISTANCE)
-        fx, fy = car.direction()
-        self.car_rear = (car.x - fx * 26, car.y - fy * 26)
+        car_distance = CAMERA_DISTANCE       # (where the car would be, for the rain)
+        self.car_rear = (1e9, 1e9)
+        if car is not None:
+            fx, fy = car.direction()
+            self.car_rear = (car.x - fx * 26, car.y - fy * 26)
+            car_distance = math.hypot(car.x - cam.x, car.y - cam.y)
+            items.append((car_distance, self.draw_car, car))
         for puff in self.smoke:
             self.add_point_item(items, puff[0], puff[1], self.draw_smoke, puff, SKID_MARK_DISTANCE)
-        car_distance = math.hypot(car.x - cam.x, car.y - cam.y)
-        items.append((car_distance, self.draw_car, car))
         for extra in extras:
             if hasattr(extra, "add_items"):
                 extra.add_items(self, items, car)
@@ -1030,18 +1036,19 @@ class Renderer:
             if hasattr(extra, "light_road"):
                 extra.light_road(self, lm)
 
-        fx, fy = car.direction()
-        lights = self.lights
-        # Red light on the road behind the car (much stronger when braking),
-        # or white when reversing.
-        behind_x, behind_y = car.x - fx * 42, car.y - fy * 42
-        if lights.reversing:
-            self.ground_glow(lm, [self.white_pool], behind_x, behind_y, 50)
-        elif lights.headlights > 0.1 or lights.brake > 0.05:
-            level = min(3, int(lights.brake * 3.99))
-            self.ground_glow(lm, [self.red_pools[level]], behind_x, behind_y, 40 + 25 * lights.brake)
-        if lights.headlights > 0.01:
-            self.draw_headlight_beam(lm, car, lights.headlights)
+        if car is not None:
+            fx, fy = car.direction()
+            lights = self.lights
+            # Red light on the road behind the car (much stronger when braking),
+            # or white when reversing.
+            behind_x, behind_y = car.x - fx * 42, car.y - fy * 42
+            if lights.reversing:
+                self.ground_glow(lm, [self.white_pool], behind_x, behind_y, 50)
+            elif lights.headlights > 0.1 or lights.brake > 0.05:
+                level = min(3, int(lights.brake * 3.99))
+                self.ground_glow(lm, [self.red_pools[level]], behind_x, behind_y, 40 + 25 * lights.brake)
+            if lights.headlights > 0.01:
+                self.draw_headlight_beam(lm, car, lights.headlights)
         wetness = self.weather.wetness
         if wetness > 0.01:
             # A wet road looks darker: the water bounces the light away (as
@@ -1220,7 +1227,8 @@ class Renderer:
                 length = FOCAL * 100 * stretch / depth
                 self.add_glow(layer, self.colored_pool(marker[2]), depth,
                               (x / s, (base_y + length * 0.5 - HORIZON_Y) / s), FOCAL * 18 / depth / s, length / s)
-        self.reflect_car_lights(layer, car, stretch, wet)
+        if car is not None:
+            self.reflect_car_lights(layer, car, stretch, wet)
         for extra in extras:
             if hasattr(extra, "reflect"):
                 extra.reflect(self, layer, stretch)

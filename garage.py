@@ -30,6 +30,7 @@ import pygame
 
 from renderer3d import (CAMERA_HEIGHT, FOCAL, HORIZON_Y, LIGHT_MAP_SCALE, NEAR, REFLECTION_DISTANCE,
                         glow_levels, lerp_color, reflection_columns, shade)
+from ui import neon_frame, neon_text, on_black
 
 # ----------------------------------------------------------------------------
 # The upgrades
@@ -686,35 +687,6 @@ class Garage:
         screen.blit(image, image.get_rect(center=(button.centerx, button.centery - 8)))
         image = self.text("small", below, color)
         screen.blit(image, image.get_rect(center=(button.centerx, button.centery + 15)))
-
-
-def on_black(font, words, color):
-    """Writing on a black background, as a full-color picture (so it can be smoothly resized)."""
-    text = font.render(words, True, color, (0, 0, 0))
-    image = pygame.Surface(text.get_size())
-    image.blit(text, (0, 0))
-    return image
-
-
-def neon_text(font, words, color):
-    """Bright writing with a soft glow round it (add it to the screen with BLEND_RGB_ADD)."""
-    text = on_black(font, words, color)
-    w, h = text.get_size()
-    image = pygame.Surface((w + 40, h + 24))
-    image.fill((0, 0, 0))
-    glow = pygame.transform.smoothscale(pygame.transform.smoothscale(text, (w // 8, h // 8)), (w, h))
-    for _ in range(2):
-        image.blit(glow, (20, 12), special_flags=pygame.BLEND_RGB_ADD)
-    image.blit(text, (20, 12), special_flags=pygame.BLEND_RGB_ADD)
-    return image
-
-
-def neon_frame(screen, rect, color, radius):
-    """A glowing neon tube round a rectangle: a bright line with fainter ones outside it."""
-    for grow, strength in ((8, 0.12), (5, 0.25), (2, 0.5)):
-        pygame.draw.rect(screen, shade(color, strength), rect.inflate(grow * 2, grow * 2), 3,
-                         border_radius=radius + grow)
-    pygame.draw.rect(screen, color, rect, 2, border_radius=radius)
 
 
 def draw_icon(screen, key, center, color):

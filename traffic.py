@@ -991,7 +991,7 @@ class Traffic:
         player's car), plus the player's headlights if it's in front of them."""
         r, g, b = self.renderer.light_on_car(car)
         player, level = self.player, self.renderer.lights.headlights
-        if level > 0.1:
+        if player is not None and level > 0.1:
             fx, fy = player.direction()
             dx, dy = car.x - player.x, car.y - player.y
             ahead = dx * fx + dy * fy
