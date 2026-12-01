@@ -16,6 +16,7 @@ How the code is split up:
   * garage.py     - Midnight Motors, the garage where you buy car upgrades
   * home.py       - the home screen (Continue, New Game, Quit)
   * audio.py      - the sounds: engine, tyres, rain, the city, and the car radio
+  * fuel.py       - the fuel tank, the gas stations and the tow truck
   * savegame.py   - saving your progress to a JSON file, and loading it
   * ui.py         - neon writing and panels shared by the menus
 
@@ -32,6 +33,7 @@ from collections import namedtuple
 import pygame
 
 from audio import Audio
+from fuel import AMBER as FUEL_COLOR, LOW, TANK as FUEL_TANK, FuelSystem, GasStation, draw_pump_icon
 from garage import UPGRADES, Garage, GarageSpot, apply_upgrades
 from home import CityBackdrop, HomeScreen
 from renderer3d import CarLights, Renderer, make_glow
@@ -321,6 +323,24 @@ def build_city(seed=7):
 
 GARAGE_BLOCK = (2, 1)    # the city block the garage is in
 
+# Luna Fuel gas stations, spread round the city: (name, block col, block row,
+# side of the block). They're on "top" and "left" sides, where the middle of
+# the sidewalk has no streetlight in the way.
+GAS_STATIONS = [("Luna Fuel Westside", 0, 2, "top"), ("Luna Fuel Uptown", 4, 0, "left"),
+                ("Luna Fuel Southgate", 2, 3, "top"), ("Luna Fuel Eastside", 5, 3, "left")]
+
+
+def make_gas_stations():
+    stations = []
+    for name, col, row, side in GAS_STATIONS:
+        block = pygame.Rect(col * CELL + ROAD_W, row * CELL + ROAD_W, CELL - ROAD_W, CELL - ROAD_W)
+        if side == "top":
+            curb, out = (block.centerx, block.top), (0, -1)
+        else:
+            curb, out = (block.left, block.centery), (-1, 0)
+        stations.append(GasStation(name, curb[0], curb[1], out, ROAD_W))
+    return stations
+
 
 def garage_spot(buildings):
     """Where the garage is: on the ground floor of the right-hand building
@@ -538,6 +558,7 @@ class Car:
 
     def __init__(self, x, y, angle=0.0):
         self.start = (x, y, angle)
+        self.power = 1.0        # how much push the engine gives: 0 when out of fuel (see fuel.py)
         self.reset()
 
     def reset(self):
@@ -638,10 +659,10 @@ class Car:
         before = forward
         if self.gear == "D":
             fade = max(0.0, 1 - (max(forward, 0.0) / self.ENGINE_FADE) ** 2)
-            forward += self.ENGINE * self.gas * fade * dt
+            forward += self.ENGINE * self.power * self.gas * fade * dt
         else:
             fade = max(0.0, 1 - (min(forward, 0.0) / self.MAX_REVERSE_SPEED) ** 2)
-            forward -= self.REVERSE_ENGINE * self.gas * fade * dt
+            forward -= self.REVERSE_ENGINE * self.power * self.gas * fade * dt
         slowing = (self.BRAKING * self.brake + self.ENGINE_BRAKING * (1 - self.gas)
                    + self.ROLLING_RESISTANCE + self.AIR_DRAG * forward * forward)
         if handbrake:
@@ -836,6 +857,7 @@ class Game:
         ("L", "Headlights on/off"),
         ("F", "Change weather"),
         ("Q / E", "Radio on-off / station"),
+        ("T", "Tow truck (out of fuel)"),
         ("- = / M", "Volume / mute"),
         ("Garage", "Stop in the blue box"),
         ("R", "Reset car"),
@@ -868,6 +890,9 @@ class Game:
         # The garage, where delivery money buys upgrades for the car.
         self.garage = Garage(city.garage, Car)
         self.garage.decorate(self.renderer)
+        # The fuel tank, and the gas stations where you fill it up.
+        self.fuel = FuelSystem(make_gas_stations())
+        self.fuel.decorate(self.renderer)
         self.title_font = make_font(38, bold=True)
         self.font = make_font(18)
         self.big_font = make_font(28, bold=True)
@@ -906,7 +931,15 @@ class Game:
             self.money = self.garage.handle_key(key, self.money, self.car)
             self.after_garage(owned)
             return
-        if key == pygame.K_r:
+        if self.fuel.open:
+            self.fuel.handle_key(key, self)      # at the pump
+            if not self.fuel.open:
+                self.save()
+            return
+        if key == pygame.K_t:
+            if self.fuel.tow(self):
+                self.save()
+        elif key == pygame.K_r:
             self.car.reset()
             self.renderer.camera.follow(self.car, 0, self.camera_blocked, snap=True)
         elif key == pygame.K_h:
@@ -926,6 +959,10 @@ class Game:
             self.show_message(self.weather.choose_next(), "Press F again to change the weather")
 
     def handle_mouse(self, event):
+        if self.fuel.open:
+            self.fuel.handle_mouse(event, self)
+            if not self.fuel.open:
+                self.save()
         if self.garage.open:
             owned = self.garage.upgrades_owned()
             self.money = self.garage.handle_mouse(event, self.money, self.car)
@@ -942,6 +979,9 @@ class Game:
             # The game waits while you're in the garage.
             self.garage.update(dt)
             return
+        if self.fuel.open:
+            self.fuel.update_panel(self, dt)     # (and at the pump: the fuel flows in)
+            return
         self.autosave_timer += dt
         if self.autosave_timer >= self.AUTOSAVE_EVERY:
             self.save(quietly=True)      # (this also remembers where the car is)
@@ -957,6 +997,7 @@ class Game:
         self.message_time = max(0.0, self.message_time - dt)
         self.update_mission()
         self.garage.check_enter(self.car)
+        self.fuel.update(self, dt)               # burn fuel, warnings, and the pumps
         self.renderer.camera.follow(self.car, dt, self.camera_blocked)
         self.weather.update(dt)
         # Skid marks, tire smoke and spray, then the rain (it falls around the camera).
@@ -997,7 +1038,17 @@ class Game:
             return True
         return any(rect.collidepoint(x, y) for rect in self.building_rects)
 
+    def menu_open(self):
+        """True while the garage or a gas pump is showing (the game waits)."""
+        return self.garage.open or self.fuel.open
+
     def draw(self, screen):
+        if self.fuel.open:
+            if self.fuel.background is None:
+                self.draw_view(screen)
+                self.fuel.set_background(screen)
+            self.fuel.draw_panel(screen, self.money)
+            return
         if self.garage.open:
             # The garage menu, in front of the street (drawn once, then kept).
             if self.garage.background is None:
@@ -1034,7 +1085,7 @@ class Game:
             label = ("DELIVER: " if self.has_package else "PICKUP: ") + target.name
             marker = (target.x, target.y, self.target_color(), label)
         self.renderer.draw(screen, self.car, marker, self.time, self.car_lights(),
-                           self.weather, self.rain, (self.traffic, self.garage))
+                           self.weather, self.rain, (self.traffic, self.garage, self.fuel))
 
     def draw_hud(self, screen):
         title = self.title_font.render("NIGHT DELIVERIES", True, TITLE_COLOR)
@@ -1064,14 +1115,20 @@ class Game:
         else:
             screen.blit(hint, (32, y))
 
-        # Speedometer in the bottom-right corner.
+        # Speedometer and fuel gauge in the bottom-right corner.
         kmh = abs(self.car.speed) / 4
         speed_text = self.big_font.render(f"{kmh:3.0f} km/h  {self.car.gear}", True, TEXT_COLOR)
         box = speed_text.get_rect(bottomright=(SCREEN_W - 28, SCREEN_H - 24))
-        panel = pygame.Surface(box.inflate(28, 16).size, pygame.SRCALPHA)
+        frame = box.inflate(28, 16)
+        frame.width = max(frame.width, 208)
+        frame.right = SCREEN_W - 14
+        frame.top -= 30                          # room for the fuel gauge
+        frame.height += 30
+        panel = pygame.Surface(frame.size, pygame.SRCALPHA)
         panel.fill((0, 0, 0, 170))
-        screen.blit(panel, box.inflate(28, 16))
+        screen.blit(panel, frame)
         screen.blit(speed_text, box)
+        self.fuel.draw_gauge(screen, frame.left + 14, frame.top + 19, self.small_font)
 
     def draw_weather(self, screen):
         """The weather, above the speedometer. The box is outlined for a few
@@ -1079,14 +1136,14 @@ class Game:
         weather = self.weather
         text = weather.describe() + ("" if weather.auto else "  (F)")
         label = self.font.render(text, True, TEXT_COLOR)
-        box = label.get_rect(bottomright=(SCREEN_W - 28, SCREEN_H - 82))
+        box = label.get_rect(bottomright=(SCREEN_W - 28, SCREEN_H - 112))
         box.width += 30           # room for the icon
         box.x -= 30
         frame = box.inflate(28, 12)
         panel = pygame.Surface(frame.size, pygame.SRCALPHA)
         panel.fill((0, 0, 0, 170))
         screen.blit(panel, frame)
-        if weather.since_change < 4:
+        if weather.since_change < 4:   # (just changed)
             pygame.draw.rect(screen, KEY_COLOR, frame, 1)
         screen.blit(label, (box.x + 30, box.y))
 
@@ -1195,6 +1252,7 @@ class Game:
             "job": None if self.job is None else dict(job_data(self.job), has_package=self.has_package),
             "job_offers": [job_data(job) for job in self.job_offers],
             "car": {"x": round(self.car.x, 1), "y": round(self.car.y, 1), "angle": round(self.car.angle, 1)},
+            "fuel": round(self.fuel.fuel, 2),
             "headlights": self.headlights_on,
             "weather": "auto" if self.weather.auto else self.weather.kind,
         }
@@ -1234,6 +1292,10 @@ class Game:
         if self.garage.spot.bay.collidepoint(self.car.x, self.car.y):
             self.garage.ready = False     # parked in the garage's bay: drive out before it opens again
 
+        # Fuel (an old save without any gets a full tank).
+        self.fuel.fuel = min(FUEL_TANK, number(data.get("fuel"), FUEL_TANK))
+        self.fuel.warned = 0
+
         # Settings: the headlights, and the weather if you picked one with F.
         self.headlights_on = data.get("headlights") is not False
         if data.get("weather") in Weather.NAMES:
@@ -1245,40 +1307,53 @@ class Game:
     # ------------------------------------------------------------------
 
     def draw_compass(self, screen):
-        """An arrow at the top of the screen pointing towards the marker.
-
-        Straight up means "straight ahead", down means "behind you".
-        """
+        """An arrow at the top of the screen pointing towards the marker
+        (straight up means "straight ahead", down means "behind you"). When
+        fuel is low, an orange pump on the ring points to the nearest gas station."""
         target = self.target()
-        if target is None:
+        low_fuel = self.fuel.level() < LOW
+        if target is None and not low_fuel:
             return
         cam = self.renderer.camera
-        dx, dy = target.x - self.car.x, target.y - self.car.y
-        side = dx * cam.rx + dy * cam.ry        # how far to the right of the view
-        ahead = dx * cam.fx + dy * cam.fy       # how far in front of the view
-        angle = math.atan2(side, ahead)
+
+        def bearing(x, y):
+            dx, dy = x - self.car.x, y - self.car.y
+            side = dx * cam.rx + dy * cam.ry        # how far to the right of the view
+            ahead = dx * cam.fx + dy * cam.fy       # how far in front of the view
+            return math.atan2(side, ahead)
 
         cx, cy, radius = SCREEN_W // 2, 58, 36
         backing = pygame.Surface((radius * 2, radius * 2), pygame.SRCALPHA)
         pygame.draw.circle(backing, (0, 0, 0, 170), (radius, radius), radius)
         screen.blit(backing, (cx - radius, cy - radius))
-        color = self.target_color()
-        pygame.draw.circle(screen, color, (cx, cy), radius, 2)
+        pygame.draw.circle(screen, self.target_color() if target else FUEL_COLOR, (cx, cy), radius, 2)
 
         def point(a, length):
             return cx + math.sin(a) * length, cy - math.cos(a) * length
 
-        arrow = [point(angle, radius * 0.78), point(angle + 2.5, radius * 0.5),
-                 point(angle, radius * 0.15), point(angle - 2.5, radius * 0.5)]
-        pygame.draw.polygon(screen, color, arrow)
-
-        meters = self.distance_to_target() / 10
-        text = self.small_font.render(f"{meters:.0f} m", True, TEXT_COLOR)
-        box = text.get_rect(midtop=(cx, cy + radius + 6)).inflate(10, 4)
-        panel = pygame.Surface(box.size, pygame.SRCALPHA)
-        panel.fill((0, 0, 0, 170))
-        screen.blit(panel, box)
-        screen.blit(text, text.get_rect(center=box.center))
+        labels = []
+        if target is not None:
+            angle = bearing(target.x, target.y)
+            arrow = [point(angle, radius * 0.78), point(angle + 2.5, radius * 0.5),
+                     point(angle, radius * 0.15), point(angle - 2.5, radius * 0.5)]
+            pygame.draw.polygon(screen, self.target_color(), arrow)
+            labels.append((f"{self.distance_to_target() / 10:.0f} m", TEXT_COLOR))
+        if low_fuel:
+            station = self.fuel.nearest(self.car.x, self.car.y)
+            x, y = point(bearing(*station.bay.center), radius)
+            pygame.draw.circle(screen, (30, 20, 5), (int(x), int(y)), 10)
+            pygame.draw.circle(screen, FUEL_COLOR, (int(x), int(y)), 10, 2)
+            draw_pump_icon(screen, (int(x) + 1, int(y)), FUEL_COLOR)
+            labels.append((f"Gas {station.distance(self.car.x, self.car.y) / 10:.0f} m", FUEL_COLOR))
+        y = cy + radius + 8
+        for words, color in labels:
+            text = self.small_font.render(words, True, color)
+            box = text.get_rect(midtop=(cx, y)).inflate(10, 4)
+            panel = pygame.Surface(box.size, pygame.SRCALPHA)
+            panel.fill((0, 0, 0, 170))
+            screen.blit(panel, box)
+            screen.blit(text, text.get_rect(center=box.center))
+            y = box.bottom + 2
 
     def draw_minimap(self, screen):
         """A small map of the whole city in the bottom-left corner."""
@@ -1307,6 +1382,14 @@ class Game:
         # The other cars are small grey dots.
         for other in self.traffic.cars:
             pygame.draw.circle(screen, (150, 150, 165), to_map(other.x, other.y), 2)
+
+        # Gas stations are small orange pumps (the nearest one flashes when fuel is low).
+        nearest = self.fuel.nearest(self.car.x, self.car.y)
+        for station in self.fuel.stations:
+            pos = to_map(*station.bay.center)
+            flash = self.fuel.level() < LOW and station is nearest and int(self.time * 3) % 2 == 0
+            pygame.draw.circle(screen, (60, 40, 5) if flash else (30, 20, 5), pos, 9 if flash else 7)
+            draw_pump_icon(screen, (int(pos[0]) + 1, int(pos[1])), FUEL_COLOR)
 
         # The garage is a blue "G".
         spot = to_map(*self.garage.spot.bay.center)
@@ -1419,11 +1502,11 @@ class App:
                 self.waiting = choice
                 self.home.loading = "Loading your game..." if choice == "continue" else "Starting a new game..."
         elif event.type == pygame.KEYDOWN:
-            if event.key == pygame.K_ESCAPE and not self.game.garage.open:
+            if event.key == pygame.K_ESCAPE and not self.game.menu_open():
                 self.back_to_home()
             else:
                 selected = self.game.garage.selected
-                self.game.handle_key(event.key)      # (in the garage, Esc drives back out)
+                self.game.handle_key(event.key)      # (in the garage or at a pump, Esc drives back out)
                 if self.audio and self.game.garage.open and self.game.garage.selected != selected:
                     self.audio.play_once("ui", "click", 0.4)
         elif event.type in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN):

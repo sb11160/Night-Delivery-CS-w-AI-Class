@@ -2,7 +2,7 @@
 
 A driving game made with Python and pygame, for my Computer Science with AI class (built by vibecoding).
 
-You drive a car around a small city at 2 AM, seen from a camera behind the car like a modern driving game. The city has roads with lane lines and crosswalks, tall buildings with scattered lit windows, parks with trees, and orange streetlights lining every road. Outside the light from your headlights and the streetlights, everything is dark. The car handles like a real (if forgiving) car: it has weight and momentum, its tires can lose grip, and it drifts a little in sharp turns. The weather changes between clear nights, light rain and heavy rain, with wet, reflective roads and puddles. A few other cars drive around the city too, stopping at traffic lights. The money you earn from deliveries can be spent on upgrades for your car at Midnight Motors, the city's garage. The game starts on a home screen, and your progress is saved automatically, so you can carry on where you left off. You can hear it all too: the engine, the tyres, the rain, the city at night, and a car radio with four stations. Everything is drawn with basic pygame shapes; there are no image files.
+You drive a car around a small city at 2 AM, seen from a camera behind the car like a modern driving game. The city has roads with lane lines and crosswalks, tall buildings with scattered lit windows, parks with trees, and orange streetlights lining every road. Outside the light from your headlights and the streetlights, everything is dark. The car handles like a real (if forgiving) car: it has weight and momentum, its tires can lose grip, and it drifts a little in sharp turns. The weather changes between clear nights, light rain and heavy rain, with wet, reflective roads and puddles. A few other cars drive around the city too, stopping at traffic lights. The money you earn from deliveries can be spent on upgrades for your car at Midnight Motors, the city's garage. The game starts on a home screen, and your progress is saved automatically, so you can carry on where you left off. You can hear it all too: the engine, the tyres, the rain, the city at night, and a car radio with four stations. The car runs on fuel, which you buy at gas stations around the city. Everything is drawn with basic pygame shapes; there are no image files.
 
 ## Home screen and saving
 
@@ -19,7 +19,7 @@ Choose with W/S or the arrow keys and Enter, or with the mouse.
 - your money, completed deliveries and all the money you've ever earned
 - the upgrades you've bought at the garage
 - the job you're doing (and whether the package is already in the car), and the jobs on offer
-- where your car is, and how long you've played
+- where your car is, how much fuel is in the tank, and how long you've played
 - whether the headlights are on, and the weather if you picked one with F
 
 The save is a JSON file called `savegame.json` in the game's folder. It isn't part of the project on GitHub (it's in `.gitignore`), because it belongs to whoever is playing. If it gets damaged, the home screen says so, Continue can't be used, and New Game replaces it.
@@ -63,6 +63,15 @@ Press **Q** to turn the radio on or off and **E** to change station (Shift+E goe
 | Brakes | Stronger brakes | $40, $90, $160 | Stopping from 100 km/h: 21 m -> 16 m |
 
 Everything together costs $1,400. Upgrades stay when you reset the car with R.
+
+## Fuel and gas stations
+
+- **The fuel tank** holds 50 litres. It empties slowly as you drive: a little just to keep the engine running, and more the faster and harder you drive. A full tank lasts about **ten minutes** of normal driving (around fifteen deliveries), about twelve if you drive gently and seven if you drive flat out everywhere. Parked, the engine uses hardly any.
+- **The fuel gauge** is next to the speedometer: a bar from empty to full and the litres left.
+- **Warnings:** at 20% the gauge turns orange, a chime sounds and a message tells you the nearest gas station. While you're low, an orange pump on the compass points to it, with its distance, and it flashes on the minimap. At 10% there's a second warning and the gauge flashes red. In the very last litre, the engine starts to cough and loses power for a moment now and then.
+- **Running out:** the engine stops (and goes quiet), so the car can't speed up any more, though the brakes and steering still work. Coast to a gas station if one is close, or press **T** to call a **tow truck**. It takes you to the nearest station for $15 (or whatever money you have) and leaves you 5 litres, so you can never get stuck with no fuel and no money. (A station gives you 5 litres free if you arrive with an empty tank and no money.)
+- **The gas stations:** there are four **Luna Fuel** stations around the city (the orange pumps on the minimap). Each has a canopy with bright white lights over the pump lane, two pumps on the sidewalk, and a tall sign with a crescent moon and the price, which you can see down the street. Stop in the **orange box** under the canopy to use the pump.
+- **At the pump:** fuel costs **$1 a litre**. The pump's screen shows the price, how much this sale has cost so far, your money and the fuel in your tank. Choose **$10 of fuel**, **$20 of fuel** or **fill up** (with 1, 2, 3 or Enter, or the mouse). If you can't afford a full tank, the fill-up uses all your money. You pay first, like a real pay-at-the-pump, then the fuel flows in (with the pump humming). Press **Esc** to drive off. The game waits while you're at the pump, and saves when you've filled up.
 
 ## Traffic
 
@@ -141,6 +150,7 @@ The compass at the top of the screen points towards the marker (straight up mean
 | E | Next radio station (Shift+E: back one) |
 | - / = | Volume down / up |
 | M | Mute all sound |
+| T | Call a tow truck (when you've run out of fuel) |
 | R | Reset the car |
 | H | Hide or show the controls |
 | Esc | Save and go back to the home screen (in the garage: drive out) |
@@ -160,6 +170,7 @@ The files:
 - `savegame.py`: reading and writing the save file
 - `ui.py`: the neon writing and panels that the home screen and the garage share
 - `audio.py`: everything you hear, and the car radio
+- `fuel.py`: the fuel tank, the gas stations (and their pumps) and the tow truck
 - `tools/make_sounds.py`: makes all the sounds and music in `sounds/` (only needed to change them)
 
 The game logic still works on a flat 2D map, as if looking down from above. The renderer turns that map into a 3D view with **perspective projection**. A camera floats behind the car, and every point is placed on screen with:
@@ -270,3 +281,12 @@ The code is in `garage.py`.
 - Sounds that play once (sirens, chimes, crashes) each have a channel of their own kind, so a new one replaces the old instead of stacking up, and bumps have a short pause so one crash makes one sound.
 - The radio streams its music from a file with `pygame.mixer.music`, so only one station plays at a time. Volume and mute apply to everything.
 - Every sound is looked up by name when the game starts. A missing or broken file just leaves that sound out, and if the computer has no sound device at all, the sound system switches itself off and the game runs silently.
+
+## How fuel works
+
+The code is in `fuel.py`.
+
+- **Using fuel:** every frame, the tank loses `(0.003 + 0.00065 x speed x (0.6 + 0.8 x gas)) x time` litres. The first part keeps the engine running; the second grows with speed (in pixels per second), and is 60% when you're coasting and 140% with your foot flat down. These numbers were chosen by test-driving: in a test that drives up and down a long road, stopping at red lights now and then, a full tank lasts about 10 minutes.
+- **Running out:** the car's physics has a `power` setting (in `Car.step`, the engine's push is multiplied by it). It's 1 normally, 0 when the tank is empty, and in the last litre it drops to 0.25 for a moment every so often (the engine coughing).
+- **The stations** are worked out from a city block and one side of it: the box in the lane next to the curb, the canopy reaching from the sidewalk out over the lane, the pillars, the pumps and the sign. They're drawn the same way as the garage (as an "extra" for the renderer). The canopy lights are added to the streetlights' list, so they light up cars underneath them too.
+- **Paying:** prices are rounded to the nearest dollar (at least $1), because money in the game is whole dollars.

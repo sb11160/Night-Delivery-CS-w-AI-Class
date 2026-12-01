@@ -161,3 +161,19 @@ Every prompt given to the AI (Claude Code) for this project, word for word and i
     use royalty free audios
 
 25. run it for me
+
+### Version 11: fuel and gas stations
+
+26. Add a fuel management system to Night Deliveries.
+
+    The player’s car should have a fuel tank that gradually empties while driving. Display the current fuel level on the HUD.
+
+    When fuel gets low, show a warning to the player. If the car runs out of fuel, it should no longer accelerate and the player must reach a gas station or restart from an appropriate location.
+
+    Add interactive gas stations around the city where players can refuel their cars by spending money. Display the refueling cost and current fuel level.
+
+    Make fuel consumption reasonable so players aren’t constantly forced to refuel. The system should add an extra layer of realism without making the game frustrating.
+
+    Integrate this with the existing money, driving, and city systems. Preserve all existing features and make sure everything works correctly.
+
+27. play it

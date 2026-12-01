@@ -948,6 +948,64 @@ def main():
     print("The radio:")
     for name, maker in STATIONS:
         save(name, maker(rng), rms=0.16)
+    print("Fuel:")
+    save("fuel_warning", fuel_warning())
+    save_loop("fuel_pump", fuel_pump_loop())
+    save("fuel_done", fuel_done())
+    save("tow", tow_truck())
+
+
+# ----------------------------------------------------------------------------
+# Fuel (each has its own random numbers, so the sounds above don't change)
+# ----------------------------------------------------------------------------
+
+def fuel_warning():
+    """The dashboard's low-fuel chime: two soft bongs, high then low."""
+    sound = silence(1.2)
+    mix_into(sound, bell_tone(1046.5, 0.7, 0.25), 0)
+    mix_into(sound, bell_tone(784.0, 0.9, 0.25), int(0.28 * RATE))
+    return reverb(sound, 0.15, 0.5)
+
+
+def fuel_pump_loop(seconds=2.0):
+    """A pump running: an electric motor's hum (100 Hz: a whole number of
+    waves in 2 seconds, so the loop joins up) and fuel gurgling down the hose."""
+    rng = random.Random(11)
+    n = int(seconds * RATE)
+    hum = [0.0] * n
+    for k, amp in ((1, 1.0), (2, 0.5), (3, 0.25), (5, 0.1)):
+        mix_into(hum, oscillator("triangle", 100 * k, n), 0, amp)
+    gurgle = circular(bandpass, noise(n, rng), 300, 1500)
+    bubbles = wave_of(n, seconds, (7, 0.5), (13, 0.3), (23, 0.2))
+    return [h * 0.25 + g * 2.5 * max(0.1, b) for h, g, b in zip(hum, gurgle, bubbles)]
+
+
+def fuel_done():
+    """The nozzle clicks off and goes back on the pump: a click, then a clunk."""
+    rng = random.Random(12)
+    sound = silence(1.2)
+    length = int(0.02 * RATE)
+    mix_into(sound, times(highpass(noise(length, rng), 2000), decay(length, 0.003)), 0, 0.8)
+    mix_into(sound, thud(rng, 160, 80, 0.4, metal=0.5), int(0.25 * RATE), 0.9)
+    return sound
+
+
+def tow_truck():
+    """The tow truck: a big diesel engine revving up, the rattle of the
+    winch chain, and a quick toot of the horn."""
+    rng = random.Random(13)
+    n = int(2.6 * RATE)
+    freqs = [38 + 10 * min(1.0, i / (1.2 * RATE)) for i in range(n)]
+    diesel = sweep(freqs, [(k, 1 / k) for k in range(1, 10)])
+    knock = lowpass(noise(n, rng), 400)
+    sound = [(d + k * 0.8) * s for d, k, s in zip(diesel, knock, envelope(n, 0.5, 1.0))]
+    for _ in range(24):                               # the chain clinking
+        ping = times(oscillator("triangle", rng.uniform(2500, 4200), 600), decay(600, 0.01))
+        mix_into(sound, ping, int(rng.uniform(0.3, 1.6) * RATE), rng.uniform(0.1, 0.3))
+    toot_length = int(0.3 * RATE)
+    toot = [a + b for a, b in zip(oscillator("square", 349, toot_length), oscillator("square", 440, toot_length))]
+    mix_into(sound, lowpass(times(toot, envelope(toot_length, 0.01, 0.05)), 1500), int(1.9 * RATE), 0.6)
+    return reverb(sound, 0.2, 0.8)
 
 
 if __name__ == "__main__":

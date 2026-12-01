@@ -64,10 +64,11 @@ GEAR_RATIOS = (214, 135, 85, 54, 34)   # engine rpm for each km/h, in gears 1 to
 LOOPS = [f"engine_{rpm}" for rpm in ENGINE_RPMS] + [
     "road", "wet_road", "brakes", "skid", "other_car", "rain_light", "rain_heavy", "wind", "city"]
 # Channels for sounds that play once. Each plays one sound at a time.
-ONE_SHOTS = ["ambient", "thunder", "impact", "chime", "ui"]
+ONE_SHOTS = ["ambient", "thunder", "impact", "chime", "ui", "pump"]
 CHANNEL_COUNT = len(LOOPS) + len(ONE_SHOTS)
 FAR_OFF_SOUNDS = [("siren", 3), ("horn", 3), ("train", 2), ("motorbike", 3), ("clock", 1)]   # (name, how often)
-OTHER_SOUNDS = ["thunder", "pickup", "delivered", "upgrade", "bump", "crash", "static", "click", "select"]
+OTHER_SOUNDS = ["thunder", "pickup", "delivered", "upgrade", "bump", "crash", "static", "click", "select",
+                "fuel_warning", "fuel_pump", "fuel_done", "tow"]
 
 RADIO_LEVEL = 0.55           # the radio, compared to everything else
 TITLE_LEVEL = 0.4            # the music on the home screen
@@ -245,7 +246,7 @@ class Audio:
             target["skid"] = 0.55 * min(1.0, (car.skid - 0.12) / 0.6) * (1 - 0.55 * wet)
         self.nearby_traffic(game, target)
         self.weather_sounds(weather, target)
-        if game.garage.open:              # inside the garage, the street sounds are muffled
+        if game.menu_open():              # in the garage or at a pump, the street sounds are muffled
             for name in target:
                 target[name] *= 0.45
         self.apply(target, dt)
@@ -273,6 +274,8 @@ class Audio:
         """Work out the engine's speed (rpm), then blend the two nearest engine loops."""
         rpm = self.engine_rpm(car, dt)
         loudness = 0.32 + 0.2 * (rpm - IDLE_RPM) / (ENGINE_RPMS[-1] - IDLE_RPM) + 0.22 * car.gas
+        # Out of fuel the engine is silent; running on fumes, it coughs (its power dips).
+        loudness *= 0.0 if car.power <= 0 else 0.35 + 0.65 * car.power
         for loop_rpm, weight in engine_blend(rpm).items():
             target[f"engine_{loop_rpm}"] = loudness * weight
 
@@ -336,14 +339,15 @@ class Audio:
             if channel and channel.get_busy():
                 set_volume(channel, level * master, pan)
 
-    def play_once(self, channel_name, sound_name, volume, pan=0.0):
-        """Play a sound once on one of the one-shot channels (replacing
-        whatever was playing on it, so sounds never pile up)."""
+    def play_once(self, channel_name, sound_name, volume, pan=0.0, loop=False):
+        """Play a sound once (or over and over, with loop) on one of the
+        one-shot channels, replacing whatever was playing on it, so sounds
+        never pile up."""
         sound = self.sounds.get(sound_name)
         channel = self.channels.get(channel_name)
         if not (self.working and sound and channel):
             return False
-        channel.play(sound)
+        channel.play(sound, loops=-1 if loop else 0)
         self.one_shot_levels[channel_name] = (volume, pan)
         set_volume(channel, volume * self.master, pan)
         return True
@@ -351,27 +355,48 @@ class Audio:
     def game_events(self, game, speed):
         """Little sounds for things that happen in the game."""
         car = game.car
+        fuel = game.fuel
         if game is not self.watched:       # a new game: start counting from now
             self.watched = game
-            self.counts = (game.deliveries, game.has_package, game.garage.upgrades_owned(), game.traffic.bumps)
+            self.counts = (game.deliveries, game.has_package, game.garage.upgrades_owned(), game.traffic.bumps,
+                           fuel.warnings, fuel.fills, fuel.tows)
             self.last_speed = speed
+            self.last_place = (car.x, car.y)
             return
-        deliveries, had_package, owned, bumps = self.counts
+        deliveries, had_package, owned, bumps, warnings, fills, tows = self.counts
+        # Fuel: a chime for each warning, the pump humming while fuel flows,
+        # a clunk when it's done, and the tow truck.
+        if fuel.warnings > warnings:
+            self.play_once("ui", "fuel_warning", 0.7)
+        pump = self.channels.get("pump")
+        if fuel.pumping > 0 and pump and not pump.get_busy():
+            self.play_once("pump", "fuel_pump", 0.45, loop=True)
+        elif fuel.pumping <= 0 and pump and pump.get_busy() and self.one_shot_levels["pump"][0] > 0:
+            pump.stop()
+            self.one_shot_levels["pump"] = (0.0, 0.0)
+        if fuel.fills > fills:
+            self.play_once("chime", "fuel_done", 0.6)
+        if fuel.tows > tows:
+            self.play_once("impact", "tow", 0.6)
         if game.deliveries > deliveries:
             self.play_once("chime", "delivered", 0.7)
         elif game.has_package and not had_package:
             self.play_once("chime", "pickup", 0.6)
         if game.garage.upgrades_owned() > owned:
             self.play_once("chime", "upgrade", 0.7)
-        # A bump: another car, or a wall (lots of speed lost at once without braking hard).
+        # A bump: another car, or a wall (lots of speed lost at once without
+        # braking hard). Not when the car was moved somewhere else (reset, or towed).
         self.impact_timer = max(0.0, self.impact_timer - 1 / 60)
         lost = self.last_speed - speed
-        hit_wall = lost > 110 and car.brake < 0.5
+        jumped = math.hypot(car.x - self.last_place[0], car.y - self.last_place[1]) > 60
+        hit_wall = lost > 110 and car.brake < 0.5 and not jumped
         if (game.traffic.bumps > bumps or hit_wall) and self.impact_timer <= 0:
             self.play_once("impact", "crash" if lost > 220 else "bump", min(1.0, 0.4 + lost / 400))
             self.impact_timer = 0.4
-        self.counts = (game.deliveries, game.has_package, game.garage.upgrades_owned(), game.traffic.bumps)
+        self.counts = (game.deliveries, game.has_package, game.garage.upgrades_owned(), game.traffic.bumps,
+                       fuel.warnings, fuel.fills, fuel.tows)
         self.last_speed = speed
+        self.last_place = (car.x, car.y)
 
     def far_off_sounds(self, dt, weather):
         """Every so often, one sound far off in the city, from the left or
@@ -444,7 +469,7 @@ class Audio:
                          ("No signal" if self.no_signal else station.style, (165, 165, 180))]
             images = [bold.render(lines[0][0], True, lines[0][1]), small.render(lines[1][0], True, lines[1][1])]
             box = pygame.Rect(0, 0, max(i.get_width() for i in images) + 52, 48)
-            box.bottomright = (width - 14, height - 118)
+            box.bottomright = (width - 14, height - 148)
             panel = pygame.Surface(box.size, pygame.SRCALPHA)
             panel.fill((0, 0, 0, 170))
             screen.blit(panel, box)

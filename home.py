@@ -95,7 +95,7 @@ class CityBackdrop:
     def draw(self, screen):
         game = self.game
         game.renderer.draw(screen, None, None, game.time, self.lights, game.weather, game.rain,
-                           (game.traffic, game.garage))
+                           (game.traffic, game.garage, game.fuel))
 
 
 def make_loop(points, radius):
