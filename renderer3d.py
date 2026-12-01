@@ -48,11 +48,14 @@ are soft streaks of light painted into their own half-size picture, which is
 dimmed where the road is only damp, brightened in puddles, and then ADDED to
 the road before the buildings and the car are drawn on top.
 
-Traffic
--------
-traffic.py draws the other cars and the traffic lights. The renderer asks it
-to add their headlights to the light map, their lights to the reflections,
-and the cars and lights themselves to the list of things drawn far to near.
+Traffic and the garage ("extras")
+---------------------------------
+traffic.py draws the other cars and the traffic lights, and garage.py draws
+the garage's neon sign and the bay in front of it. The renderer asks each of
+these "extras" to add its lights to the light map (light_road) and to the
+reflections (reflect), to paint its markings on the road (draw_road_marks),
+and to add the things that stand up off the road to the list of things drawn
+far to near (add_items). An extra only needs the parts it uses.
 """
 
 import math
@@ -823,13 +826,14 @@ class Renderer:
     # Drawing a frame
     # ------------------------------------------------------------------
 
-    def draw(self, screen, car, marker, time, lights, weather=None, rain=None, traffic=None):
+    def draw(self, screen, car, marker, time, lights, weather=None, rain=None, extras=()):
         """Draw the whole 3D view.
 
         marker is None or (x, y, color, label); lights is a CarLights.
         weather says how rainy, cloudy and wet it is, and rain draws the
         raindrops (both from weather.py; without them it's a clear, dry night).
-        traffic draws the other cars and the traffic lights (traffic.py).
+        extras are other things in the city with their own drawing code: the
+        traffic (traffic.py) and the garage (garage.py). See the top of this file.
         """
         self.time = time
         self.lights = lights
@@ -837,10 +841,13 @@ class Renderer:
         self.set_fog()
         self.draw_sky(screen)
         self.draw_ground(screen)
-        self.light_ground(screen, car, marker, traffic)
-        self.draw_reflections(screen, car, marker, traffic)
+        self.light_ground(screen, car, marker, extras)
+        self.draw_reflections(screen, car, marker, extras)
         if rain:
             rain.draw_splashes(screen, self)
+        for extra in extras:
+            if hasattr(extra, "draw_road_marks"):
+                extra.draw_road_marks(screen, self)
         if marker:
             self.draw_marker_ring(screen, marker, time)
         self.find_headlight_splash(car)
@@ -872,8 +879,9 @@ class Renderer:
             self.add_point_item(items, puff[0], puff[1], self.draw_smoke, puff, SKID_MARK_DISTANCE)
         car_distance = math.hypot(car.x - cam.x, car.y - cam.y)
         items.append((car_distance, self.draw_car, car))
-        if traffic:
-            traffic.add_items(self, items, car)
+        for extra in extras:
+            if hasattr(extra, "add_items"):
+                extra.add_items(self, items, car)
         # The rain: drops behind the car are drawn before it (so it hides
         # them), and drops between the camera and the car are drawn last.
         if rain:
@@ -999,7 +1007,7 @@ class Renderer:
             return None
         return self.project_polygon(corners)
 
-    def light_ground(self, screen, car, marker, traffic=None):
+    def light_ground(self, screen, car, marker, extras=()):
         """Build the light map for the road, then use it to light the road."""
         lm = self.light_map
         lm.blit(self.moonlight, (0, 0))
@@ -1018,8 +1026,9 @@ class Renderer:
             self.ground_glow(lm, self.colored_pool(color), x, y, 60)
         if marker:
             self.ground_glow(lm, self.colored_pool(marker[2]), marker[0], marker[1], 85)
-        if traffic:
-            traffic.light_road(self, lm)       # other cars' headlights and tail lights
+        for extra in extras:                   # e.g. other cars' headlights and tail lights
+            if hasattr(extra, "light_road"):
+                extra.light_road(self, lm)
 
         fx, fy = car.direction()
         lights = self.lights
@@ -1163,7 +1172,7 @@ class Renderer:
             self.ground_glow(light_map, self.headlight_hotspot,
                              car.x + fx * 110, car.y + fy * 110, 85)
 
-    def draw_reflections(self, screen, car, marker, traffic=None):
+    def draw_reflections(self, screen, car, marker, extras=()):
         """Reflections in the road: streetlights, lit windows and shop fronts,
         the delivery beacon, the car's own lights, and the other cars and
         traffic lights.
@@ -1212,8 +1221,9 @@ class Renderer:
                 self.add_glow(layer, self.colored_pool(marker[2]), depth,
                               (x / s, (base_y + length * 0.5 - HORIZON_Y) / s), FOCAL * 18 / depth / s, length / s)
         self.reflect_car_lights(layer, car, stretch, wet)
-        if traffic:
-            traffic.reflect(self, layer, stretch)
+        for extra in extras:
+            if hasattr(extra, "reflect"):
+                extra.reflect(self, layer, stretch)
 
         # How shiny the road is: a little when dry, more when wet, puddles most.
         mask = self.reflection_mask

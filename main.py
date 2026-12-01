@@ -13,6 +13,7 @@ How the code is split up:
                     lighting, wet-road reflections, skid marks and tire smoke
   * weather.py    - the changing weather and the falling rain
   * traffic.py    - the other cars, their drivers, and the traffic lights
+  * garage.py     - Midnight Motors, the garage where you buy car upgrades
 
 The game logic works on a flat 2D map (like looking down from above), and
 the renderer turns that map into the 3D view.
@@ -26,6 +27,7 @@ from collections import namedtuple
 
 import pygame
 
+from garage import Garage, GarageSpot
 from renderer3d import CarLights, Renderer, make_glow
 from traffic import Traffic
 from weather import RainEffects, Weather
@@ -79,7 +81,7 @@ MINIMAP_SCALE = 0.07    # the minimap is the city shrunk to 7% of its size
 # shapes (buildings, lamps, trees, road markings) for the 3D renderer.
 
 City = namedtuple("City", "image solids ground markings buildings trees lamps puddles "
-                          "road_color sidewalk_color")
+                          "road_color sidewalk_color garage")
 
 
 def draw_lane_line(world, start, end, pos, horizontal, markings):
@@ -292,6 +294,12 @@ def build_city(seed=7):
                                    ("left", 0.25), ("left", 0.75), ("right", 0.5)):
                 lamps.append(sidewalk_lamp(block, side, fraction))
 
+    # The garage, and the streetlight that stood in front of its door moves aside.
+    garage = garage_spot(buildings)
+    for i, (x, y, dx, dy) in enumerate(lamps):
+        if abs(x - garage.door_x) < 40 and abs(y - garage.door_y) < 40:
+            lamps[i] = (garage.building.left - 5, y, dx, dy)
+
     # Light from the streetlights, then the lamps themselves on top.
     glow = make_glow(80, STREETLIGHT_GLOW)
     for x, y, _, _ in lamps:
@@ -301,7 +309,24 @@ def build_city(seed=7):
         pygame.draw.circle(world, (255, 200, 120), (x, y), 3)
 
     return City(world, solids, ground, markings, buildings, trees, lamps, make_puddles(seed + 2),
-                ROAD_COLOR, SIDEWALK_COLOR)
+                ROAD_COLOR, SIDEWALK_COLOR, garage)
+
+
+GARAGE_BLOCK = (2, 1)    # the city block the garage is in
+
+
+def garage_spot(buildings):
+    """Where the garage is: on the ground floor of the right-hand building
+    along the top of GARAGE_BLOCK, facing the road the player starts on.
+    The bay where you stop to go in is in the lane in front of its door."""
+    col, row = GARAGE_BLOCK
+    block = pygame.Rect(col * CELL + ROAD_W, row * CELL + ROAD_W, CELL - ROAD_W, CELL - ROAD_W)
+    inner = block.inflate(-SIDEWALK * 2, -SIDEWALK * 2)
+    rect = max((r for r, _, _ in buildings if r.top == inner.top and inner.contains(r)),
+               key=lambda r: r.left)
+    bay = pygame.Rect(0, 0, 110, 50)
+    bay.center = (rect.centerx, block.top - 32)     # in the lane, like the delivery spots
+    return GarageSpot(rect.centerx, rect.top, (0, -1), bay, rect)
 
 
 START = (CELL + ROAD_W + 60, CELL + ROAD_W * 3 // 4)   # where the car starts (facing right)
@@ -772,6 +797,7 @@ class Game:
         ("X", "Cancel job"),
         ("L", "Headlights on/off"),
         ("F", "Change weather"),
+        ("Garage", "Stop in the blue box"),
         ("R", "Reset car"),
         ("H", "Hide this help"),
         ("Esc", "Quit"),
@@ -792,6 +818,9 @@ class Game:
                                 self.renderer.view_slope, (SCREEN_W, SCREEN_H))
         # Other cars and the traffic lights (none start right next to the player).
         self.traffic = Traffic(ROAD_W, CELL, COLS, ROWS, avoid=START)
+        # The garage, where delivery money buys upgrades for the car.
+        self.garage = Garage(city.garage, Car)
+        self.garage.decorate(self.renderer)
         self.title_font = make_font(38, bold=True)
         self.font = make_font(18)
         self.big_font = make_font(28, bold=True)
@@ -823,6 +852,10 @@ class Game:
     }
 
     def handle_key(self, key):
+        if self.garage.open:
+            # In the garage the keys work the menu (buying uses the money from deliveries).
+            self.money = self.garage.handle_key(key, self.money, self.car)
+            return
         if key == pygame.K_r:
             self.car.reset()
             self.renderer.camera.follow(self.car, 0, self.camera_blocked, snap=True)
@@ -842,7 +875,15 @@ class Game:
         elif key == pygame.K_f:
             self.show_message(self.weather.choose_next(), "Press F again to change the weather")
 
+    def handle_mouse(self, event):
+        if self.garage.open:
+            self.money = self.garage.handle_mouse(event, self.money, self.car)
+
     def update(self, dt, throttle, steer, handbrake=False):
+        if self.garage.open:
+            # The game waits while you're in the garage.
+            self.garage.update(dt)
+            return
         # The player's car moves in short steps, checking for bumps with the
         # traffic after each one, so it can't pass through another car even
         # when a frame takes a while. Then the traffic drives on.
@@ -854,6 +895,7 @@ class Game:
         self.time += dt
         self.message_time = max(0.0, self.message_time - dt)
         self.update_mission()
+        self.garage.check_enter(self.car)
         self.renderer.camera.follow(self.car, dt, self.camera_blocked)
         self.weather.update(dt)
         # Skid marks, tire smoke and spray, then the rain (it falls around the camera).
@@ -895,15 +937,14 @@ class Game:
         return any(rect.collidepoint(x, y) for rect in self.building_rects)
 
     def draw(self, screen):
-        # The 3D view of the city, the car and the current marker...
-        marker = None
-        target = self.target()
-        if target is not None:
-            label = ("DELIVER: " if self.has_package else "PICKUP: ") + target.name
-            marker = (target.x, target.y, self.target_color(), label)
-        self.renderer.draw(screen, self.car, marker, self.time, self.car_lights(),
-                           self.weather, self.rain, self.traffic)
-
+        if self.garage.open:
+            # The garage menu, in front of the street (drawn once, then kept).
+            if self.garage.background is None:
+                self.draw_view(screen)
+                self.garage.set_background(screen)
+            self.garage.draw_menu(screen, self.money)
+            return
+        self.draw_view(screen)
         # ...then the flat information on top of it.
         self.draw_compass(screen)
         self.draw_hud(screen)
@@ -911,6 +952,16 @@ class Game:
         self.draw_minimap(screen)
         self.draw_mission_panel(screen)
         self.draw_message(screen)
+
+    def draw_view(self, screen):
+        """The 3D view of the city, the car, the traffic, the garage and the current marker."""
+        marker = None
+        target = self.target()
+        if target is not None:
+            label = ("DELIVER: " if self.has_package else "PICKUP: ") + target.name
+            marker = (target.x, target.y, self.target_color(), label)
+        self.renderer.draw(screen, self.car, marker, self.time, self.car_lights(),
+                           self.weather, self.rain, (self.traffic, self.garage))
 
     def draw_hud(self, screen):
         title = self.title_font.render("NIGHT DELIVERIES", True, TITLE_COLOR)
@@ -1101,6 +1152,12 @@ class Game:
         for other in self.traffic.cars:
             pygame.draw.circle(screen, (150, 150, 165), to_map(other.x, other.y), 2)
 
+        # The garage is a blue "G".
+        spot = to_map(*self.garage.spot.bay.center)
+        pygame.draw.circle(screen, (70, 225, 255), spot, 8)
+        letter = self.small_font.render("G", True, (10, 20, 30))
+        screen.blit(letter, letter.get_rect(center=spot))
+
         # The car is a white arrow pointing the way it's facing.
         px, py = to_map(self.car.x, self.car.y)
         fx, fy = self.car.direction()
@@ -1111,10 +1168,13 @@ class Game:
         pygame.draw.polygon(screen, (0, 0, 0), arrow, 1)
 
     def draw_mission_panel(self, screen):
-        """Earnings, plus either the job list or the current job, top right."""
+        """Money, plus either the job list or the current job, top right."""
+        upgrades = self.garage.upgrades_owned()
         lines = [
-            (f"EARNINGS  ${self.money}", self.big_font, MONEY_COLOR),
+            (f"MONEY  ${self.money}", self.big_font, MONEY_COLOR),
             (f"Deliveries completed: {self.deliveries}", self.small_font, TEXT_COLOR),
+            (f"Car upgrades: {upgrades}" if upgrades else "Spend money at the garage (G on the map)",
+             self.small_font, DIM_TEXT_COLOR),
             (" ", self.small_font, TEXT_COLOR),
         ]
         if self.job is None:
@@ -1185,10 +1245,12 @@ def main():
             if event.type == pygame.QUIT:
                 running = False
             elif event.type == pygame.KEYDOWN:
-                if event.key == pygame.K_ESCAPE:
+                if event.key == pygame.K_ESCAPE and not game.garage.open:
                     running = False
                 else:
-                    game.handle_key(event.key)
+                    game.handle_key(event.key)      # (in the garage, Esc drives back out)
+            elif event.type in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN):
+                game.handle_mouse(event)
 
         throttle, steer, handbrake = read_controls(pygame.key.get_pressed())
         game.update(dt, throttle, steer, handbrake)

@@ -2,7 +2,25 @@
 
 A driving game made with Python and pygame, for my Computer Science with AI class (built by vibecoding).
 
-You drive a car around a small city at 2 AM, seen from a camera behind the car like a modern driving game. The city has roads with lane lines and crosswalks, tall buildings with scattered lit windows, parks with trees, and orange streetlights lining every road. Outside the light from your headlights and the streetlights, everything is dark. The car handles like a real (if forgiving) car: it has weight and momentum, its tires can lose grip, and it drifts a little in sharp turns. The weather changes between clear nights, light rain and heavy rain, with wet, reflective roads and puddles. A few other cars drive around the city too, stopping at traffic lights. Everything is drawn with basic pygame shapes; there are no image files.
+You drive a car around a small city at 2 AM, seen from a camera behind the car like a modern driving game. The city has roads with lane lines and crosswalks, tall buildings with scattered lit windows, parks with trees, and orange streetlights lining every road. Outside the light from your headlights and the streetlights, everything is dark. The car handles like a real (if forgiving) car: it has weight and momentum, its tires can lose grip, and it drifts a little in sharp turns. The weather changes between clear nights, light rain and heavy rain, with wet, reflective roads and puddles. A few other cars drive around the city too, stopping at traffic lights. The money you earn from deliveries can be spent on upgrades for your car at Midnight Motors, the city's garage. Everything is drawn with basic pygame shapes; there are no image files.
+
+## The garage
+
+**Midnight Motors** is a garage on the ground floor of a building on the road where you start: drive straight ahead and it's on your right. Look for the upright neon "GARAGE" sign sticking out from the wall, the lit workshop with a car up on a lift, and the glowing blue box on the road in front of it. On the minimap it's the blue **G**.
+
+- **Going in:** stop in the blue box (you have to slow right down, so you can't drive in by accident at speed). The garage menu opens and the game waits while you're inside.
+- **The menu** shows your money, how your car performs right now, and the four upgrades. Each upgrade shows its price and exactly what the next level does, for example "Top speed: 105 km/h -> 112 km/h". A price is green if you can afford it and red (with how much more you need) if you can't. You can only buy an upgrade if you have enough money.
+- **Buying:** choose with W/S or the arrow keys (or 1 to 4) and press Enter or Space, or click an upgrade with the mouse. Each upgrade has three levels, and the boxes next to its name fill up as you buy them.
+- **Leaving:** press Esc (or click "Drive out") and drive away. To go back in, drive out of the box and stop in it again.
+
+| Upgrade | What it does | Prices (levels 1, 2, 3) | No upgrades -> fully upgraded |
+|---|---|---|---|
+| Engine | More power at high speed | $60, $130, $220 | Top speed 105 -> 124 km/h |
+| Acceleration | A stronger push from the engine | $50, $110, $190 | 0-80 km/h in 2.0 s -> 1.3 s |
+| Handling | Grippier tyres and sharper steering at speed | $50, $110, $190 | Tyre grip +35%: the car turns sharper and slides less |
+| Brakes | Stronger brakes | $40, $90, $160 | Stopping from 100 km/h: 21 m -> 16 m |
+
+Everything together costs $1,400. Upgrades stay when you reset the car with R.
 
 ## Traffic
 
@@ -63,7 +81,7 @@ You drive a car around a small city at 2 AM, seen from a camera behind the car l
 3. Drive into the green ring to collect it. An **orange** beam then shows where to deliver it.
 4. Drive into the orange ring to complete the delivery and get paid. Three new jobs appear.
 
-The compass at the top of the screen points towards the marker (straight up means straight ahead), and the minimap in the bottom-left shows the whole city. Your earnings and completed deliveries are shown top right.
+The compass at the top of the screen points towards the marker (straight up means straight ahead), and the minimap in the bottom-left shows the whole city. Your money and completed deliveries are shown top right. Spend the money at the garage.
 
 ## Controls
 
@@ -79,7 +97,9 @@ The compass at the top of the screen points towards the marker (straight up mean
 | F | Change the weather |
 | R | Reset the car |
 | H | Hide or show the controls |
-| Esc | Quit |
+| Esc | Quit (in the garage: drive out) |
+
+In the garage: W/S or Up/Down to choose an upgrade, Enter or Space to buy it, 1 to 4 to pick one, or point and click with the mouse.
 
 ## How the 3D view works
 
@@ -89,6 +109,7 @@ The files:
 - `renderer3d.py`: draws the 3D view, the lighting, wet-road reflections, puddles, skid marks and tire smoke
 - `weather.py`: the changing weather and the falling rain
 - `traffic.py`: the other cars, their drivers and the traffic lights
+- `garage.py`: Midnight Motors: the upgrades, the garage menu and the garage in the 3D view
 
 The game logic still works on a flat 2D map, as if looking down from above. The renderer turns that map into a 3D view with **perspective projection**. A camera floats behind the car, and every point is placed on screen with:
 
@@ -144,3 +165,12 @@ The code is in `traffic.py`.
 - **Traffic lights:** the two roads at a crossroads take turns. A road keeps its green until a car (or the player) turns up on the crossing road; then the light turns yellow, everything is red for a moment, and the other road gets green. To stop two cars getting in each other's way inside a crossroads, a car "books" it just before going in, and cars that would cross its path wait until it has left.
 - **Bumps:** each car is a rectangle. Two rectangles overlap only if their shadows overlap along each of their four edge directions (the *separating axis test*), which also gives the shortest way to push them apart. Your car is pushed out and bounces off; how hard depends on how heavy the other vehicle is.
 - **Speed:** the traffic adds about 2 milliseconds per frame. Distant traffic lights are drawn more simply (far away, only the light that's on is visible anyway), and the cars use simple box models like your car.
+
+## How the garage works
+
+The code is in `garage.py`.
+
+- **Upgrades change the real physics.** The car's driving (`Car.step` in `main.py`) is controlled by a few settings: `ENGINE` (how hard the engine pushes), `ENGINE_FADE` and `MAX_SPEED` (how fast it can go), `GRIP`, `CORNERING_STIFFNESS` and `STEER_FADE` (how the tyres and steering behave) and `BRAKING`. Every upgrade level adds a fixed amount to some of these, on your car only. So an upgraded car is driven by exactly the same physics, just with a stronger engine, grippier tyres or bigger brakes.
+- **The effects shown in the menu are measured, not made up.** The garage test-drives a copy of your car, with the upgrades you'd have, on an endless empty road: flat out to find the top speed and the time to 80 km/h, and braking hard from 100 km/h to find the stopping distance. Each result is remembered, so it's only measured once.
+- **Going in:** every frame, the game checks whether your car is inside the blue box and almost stopped. While the menu is open, the rest of the game (your car, the traffic, the weather) waits, and the street you were on is kept, darkened, behind the menu.
+- **The garage in 3D:** the workshop doorway, the car on the lift and the sign panel are added to the building's wall as extra "windows", so the renderer draws them, and their reflections in the wet road, like any other window. The neon signs are pictures of glowing letters, squeezed to the size the wall has on screen, and added to the picture so they glow.

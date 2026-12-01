@@ -112,3 +112,19 @@ Every prompt given to the AI (Claude Code) for this project, word for word and i
     Keep the traffic relatively light because the game takes place late at night.
 
     Preserve all existing features, including the camera, driving physics, lighting, and weather systems. Keep everything in Python and Pygame, and make sure the traffic system runs smoothly without significantly affecting performance.
+
+### Version 8: the garage and car upgrades
+
+21. Add a garage system to Night Deliveries where players can spend the money they earn from deliveries to upgrade their car.
+
+    Create a garage location in the city that the player can visit. When they enter it, display a garage menu with different upgrade options.
+
+    Include upgrades for engine performance, acceleration, handling, and braking. Each upgrade should have a price, and the player should only be able to purchase it if they have enough money.
+
+    Make sure purchased upgrades actually affect the car’s driving performance. Display the player’s current money and the effects of each upgrade.
+
+    Keep the garage visually consistent with the nighttime atmosphere of the game. Preserve all existing features and make sure the garage works with the current third-person camera and driving system.
+
+    Use Python and Pygame only. Examine the existing code before implementing this so that upgrades integrate with the current car physics and money system.
+
+22. Try again
