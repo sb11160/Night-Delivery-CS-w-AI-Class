@@ -15,6 +15,7 @@ How the code is split up:
   * traffic.py    - the other cars, their drivers, and the traffic lights
   * garage.py     - Midnight Motors, the garage where you buy car upgrades
   * home.py       - the home screen (Continue, New Game, Quit)
+  * audio.py      - the sounds: engine, tyres, rain, the city, and the car radio
   * savegame.py   - saving your progress to a JSON file, and loading it
   * ui.py         - neon writing and panels shared by the menus
 
@@ -30,6 +31,7 @@ from collections import namedtuple
 
 import pygame
 
+from audio import Audio
 from garage import UPGRADES, Garage, GarageSpot, apply_upgrades
 from home import CityBackdrop, HomeScreen
 from renderer3d import CarLights, Renderer, make_glow
@@ -833,6 +835,8 @@ class Game:
         ("X", "Cancel job"),
         ("L", "Headlights on/off"),
         ("F", "Change weather"),
+        ("Q / E", "Radio on-off / station"),
+        ("- = / M", "Volume / mute"),
         ("Garage", "Stop in the blue box"),
         ("R", "Reset car"),
         ("H", "Hide this help"),
@@ -1385,9 +1389,10 @@ class App:
     chosen Continue or New Game. Esc while driving saves and goes back to
     the home screen; closing the window saves too."""
 
-    def __init__(self, screen, save_file):
+    def __init__(self, screen, save_file, audio=None):
         self.screen = screen
         self.save_file = save_file
+        self.audio = audio           # the sound (audio.py); None plays nothing
         # The city behind the home screen is a game of its own, which never saves.
         backdrop = CityBackdrop(Game(), CELL, ROAD_W)
         self.home = HomeScreen(save_file, backdrop, (SCREEN_W, SCREEN_H))
@@ -1398,8 +1403,16 @@ class App:
     def handle_event(self, event):
         if event.type == pygame.QUIT:
             self.quit()
+        elif (event.type == pygame.KEYDOWN and self.audio
+              and self.audio.handle_key(event.key, driving=self.game is not None)):
+            pass                     # a sound key: volume, mute, the radio
         elif self.game is None:
+            before = (self.home.selected, self.home.confirming)
             choice = self.home.handle_event(event)
+            if self.audio and choice:
+                self.audio.play_once("ui", "select", 0.5)
+            elif self.audio and (self.home.selected, self.home.confirming) != before:
+                self.audio.play_once("ui", "click", 0.4)
             if choice == "quit":
                 self.quit()
             elif choice in ("continue", "new"):
@@ -1409,7 +1422,10 @@ class App:
             if event.key == pygame.K_ESCAPE and not self.game.garage.open:
                 self.back_to_home()
             else:
+                selected = self.game.garage.selected
                 self.game.handle_key(event.key)      # (in the garage, Esc drives back out)
+                if self.audio and self.game.garage.open and self.game.garage.selected != selected:
+                    self.audio.play_once("ui", "click", 0.4)
         elif event.type in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN):
             self.game.handle_mouse(event)
 
@@ -1422,15 +1438,21 @@ class App:
                 self.new_game()
         elif self.game is None:
             self.home.update(dt)
+            if self.audio:
+                self.audio.update_home(self.home.backdrop.game.weather, dt)
         else:
             throttle, steer, handbrake = read_controls(keys)
             self.game.update(dt, throttle, steer, handbrake)
+            if self.audio:
+                self.audio.update_driving(self.game, dt)
 
     def draw(self):
         if self.game is None:
             self.home.draw(self.screen)
         else:
             self.game.draw(self.screen)
+        if self.audio:
+            self.audio.draw(self.screen, driving=self.game is not None)
 
     def continue_game(self):
         """Carry on from the saved game."""
@@ -1459,11 +1481,12 @@ class App:
 
 
 def main():
+    pygame.mixer.pre_init(22050, -16, 2, 512)    # sound settings (a small buffer, so sounds play promptly)
     pygame.init()
     screen = pygame.display.set_mode((SCREEN_W, SCREEN_H))
     pygame.display.set_caption("Night Deliveries")
     clock = pygame.time.Clock()
-    app = App(screen, SaveFile())
+    app = App(screen, SaveFile(), Audio())
 
     while app.running:
         # Time since the last frame, in seconds (capped so a hiccup can't

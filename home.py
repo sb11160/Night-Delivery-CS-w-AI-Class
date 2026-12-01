@@ -272,8 +272,8 @@ class HomeScreen:
             self.buttons.append(rect)
             self.draw_button(screen, rect, option, index == self.selected)
 
-        screen.blit(self.text("small", "W/S or arrows: choose    Enter: select    Esc: quit    "
-                                       "or use the mouse", DIM_TEXT), (64, self.height - 40))
+        screen.blit(self.text("small", "W/S or arrows: choose   Enter: select   M: mute   - =: volume   "
+                                       "Esc: quit", DIM_TEXT), (64, self.height - 40))
         note = self.text("small", "Your progress is saved automatically", DIM_TEXT)
         screen.blit(note, note.get_rect(bottomright=(self.width - 24, self.height - 26)))
 

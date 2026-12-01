@@ -143,3 +143,21 @@ Every prompt given to the AI (Claude Code) for this project, word for word and i
     If no saved game exists, make the Continue option unavailable. Add a confirmation before starting a new game if existing saved progress would be overwritten.
     Make the home screen visually consistent with the nighttime atmosphere of Night Deliveries. Ensure the existing gameplay, camera, driving physics, and other features continue working.
     Use Python and Pygame, and keep the code organized. Test that saving, loading, and starting a new game all work correctly.
+
+### Version 10: sound and the car radio
+
+24. Add an audio system to Night Deliveries to make the driving experience more immersive.
+
+    Include realistic sound effects for the car engine, acceleration, braking, and driving in the rain. Add ambient nighttime city sounds such as distant traffic, wind, and occasional background noises.
+
+    Introduce a car radio that the player can turn on and off while driving. Include a few different fictional radio stations with different types of background music.
+
+    Allow the player to switch between radio stations using keyboard controls. Add a volume setting so players can adjust the audio.
+
+    Make sure the sounds play at appropriate times and do not overlap unnecessarily. Include an option to mute the audio.
+
+    Preserve all existing gameplay features and integrate the audio system into the current project structure. Use Python and Pygame, and make sure the game still runs properly if an audio file is missing.
+
+    use royalty free audios
+
+25. run it for me

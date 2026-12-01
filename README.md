@@ -2,7 +2,7 @@
 
 A driving game made with Python and pygame, for my Computer Science with AI class (built by vibecoding).
 
-You drive a car around a small city at 2 AM, seen from a camera behind the car like a modern driving game. The city has roads with lane lines and crosswalks, tall buildings with scattered lit windows, parks with trees, and orange streetlights lining every road. Outside the light from your headlights and the streetlights, everything is dark. The car handles like a real (if forgiving) car: it has weight and momentum, its tires can lose grip, and it drifts a little in sharp turns. The weather changes between clear nights, light rain and heavy rain, with wet, reflective roads and puddles. A few other cars drive around the city too, stopping at traffic lights. The money you earn from deliveries can be spent on upgrades for your car at Midnight Motors, the city's garage. The game starts on a home screen, and your progress is saved automatically, so you can carry on where you left off. Everything is drawn with basic pygame shapes; there are no image files.
+You drive a car around a small city at 2 AM, seen from a camera behind the car like a modern driving game. The city has roads with lane lines and crosswalks, tall buildings with scattered lit windows, parks with trees, and orange streetlights lining every road. Outside the light from your headlights and the streetlights, everything is dark. The car handles like a real (if forgiving) car: it has weight and momentum, its tires can lose grip, and it drifts a little in sharp turns. The weather changes between clear nights, light rain and heavy rain, with wet, reflective roads and puddles. A few other cars drive around the city too, stopping at traffic lights. The money you earn from deliveries can be spent on upgrades for your car at Midnight Motors, the city's garage. The game starts on a home screen, and your progress is saved automatically, so you can carry on where you left off. You can hear it all too: the engine, the tyres, the rain, the city at night, and a car radio with four stations. Everything is drawn with basic pygame shapes; there are no image files.
 
 ## Home screen and saving
 
@@ -23,6 +23,28 @@ Choose with W/S or the arrow keys and Enter, or with the mouse.
 - whether the headlights are on, and the weather if you picked one with F
 
 The save is a JSON file called `savegame.json` in the game's folder. It isn't part of the project on GitHub (it's in `.gitignore`), because it belongs to whoever is playing. If it gets damaged, the home screen says so, Continue can't be used, and New Game replaces it.
+
+## Sound and the car radio
+
+- **The engine** revs up as you speed up, and you hear an automatic gearbox change gear: higher revs when you accelerate hard, early changes when you're cruising. It's louder when you're on the gas, and it revs when you press the gas before the car gets going.
+- **Tyres** rumble louder the faster you go, and hiss with spraying water on a wet road. **Brakes** squeal when you brake hard at speed, and tyres **screech** when they skid (less on a wet road). Bumping into a car or a wall makes a thud, or a crash for a big one.
+- **Rain** patters in light rain and roars in heavy rain, the **wind** gusts, and there's the low **hum of the city**: far-off traffic on big roads. Heavy rain drowns the city out, and thunder rolls in the distance now and then.
+- **Now and then something happens far off,** from the left or the right: a police siren, a car horn, a freight train, a motorbike going by, or the clock tower striking two. Only one at a time, never the same one twice in a row, and at least 20 seconds apart.
+- **Other cars** close by can be heard on the side they're on.
+- **Little sounds** for picking up a package, getting paid for a delivery, fitting an upgrade at the garage and moving round the menus. Inside the garage, the street sounds are muffled.
+
+**The car radio** has four stations, each with its own original music:
+
+| Station | Music |
+|---|---|
+| 88.1 Midnight FM | Synthwave: a driving bass, sparkling arpeggios, big drums and a lead tune |
+| 94.5 Lo-Fi Lane | Slow, lazy lo-fi beats with jazzy electric piano chords and vinyl crackle |
+| 101.3 Velvet Jazz | A late-night jazz blues: walking bass, piano, vibraphone and brushes, with swing |
+| 106.9 Night Drift | Calm ambient music: slow chords that swell and fade, with soft bells |
+
+Press **Q** to turn the radio on or off and **E** to change station (Shift+E goes back one); you hear the hiss of tuning in between. The station shows above the weather. **-** and **=** turn the volume down and up, and **M** mutes all sound (both work on the home screen too, where Midnight FM plays softly). The volume, mute and radio are remembered in `settings.json`.
+
+**All the sounds and music are original and royalty-free.** None of them are recordings: `tools/make_sounds.py` builds every one from scratch with maths (see "How the sound works" below) and saves them as WAV files in the `sounds/` folder. Any of them can be replaced by another sound with the same name (WAV or OGG), for example a royalty-free recording. If a sound file is missing or broken, the game just plays without it (a missing radio station shows "No signal"), and on a computer with no sound at all the game runs silently.
 
 ## The garage
 
@@ -115,6 +137,10 @@ The compass at the top of the screen points towards the marker (straight up mean
 | X | Cancel the current job |
 | L | Headlights on/off |
 | F | Change the weather |
+| Q | Car radio on/off |
+| E | Next radio station (Shift+E: back one) |
+| - / = | Volume down / up |
+| M | Mute all sound |
 | R | Reset the car |
 | H | Hide or show the controls |
 | Esc | Save and go back to the home screen (in the garage: drive out) |
@@ -133,6 +159,8 @@ The files:
 - `home.py`: the home screen, with the live city behind it
 - `savegame.py`: reading and writing the save file
 - `ui.py`: the neon writing and panels that the home screen and the garage share
+- `audio.py`: everything you hear, and the car radio
+- `tools/make_sounds.py`: makes all the sounds and music in `sounds/` (only needed to change them)
 
 The game logic still works on a flat 2D map, as if looking down from above. The renderer turns that map into a 3D view with **perspective projection**. A camera floats behind the car, and every point is placed on screen with:
 
@@ -224,3 +252,21 @@ The code is in `garage.py`.
 - **Saving safely:** the new save is written to a temporary file first, which then replaces the old one in one go. If the game crashed halfway through saving, the old save would still be there.
 - **Loading carefully:** `Game.load_save()` checks every value. Anything missing, broken or impossible (like negative money, an upgrade level above 3, a place that doesn't exist, or a car inside a building) gets the value a new game would have, so an edited or damaged save can't crash the game. The upgrades are applied to the car's physics again, exactly as if you'd just bought them.
 - **The home screen** (`home.py`) uses a second, separate copy of the city that never saves. A camera follows a loop of streets with rounded corners, and the renderer draws the city without a player's car. `App` in `main.py` switches between the home screen and the game.
+
+## How the sound works
+
+**Making the sounds** (`tools/make_sounds.py`, run once with `python tools/make_sounds.py`). A sound is a list of numbers between -1 and 1, 22,050 of them for every second, telling the speaker how far to move. Everything is built from a few simple pieces:
+
+- **Tones** are waves that repeat. A sine wave is a pure tone; adding its "harmonics" (waves 2, 3, 4... times as fast) gives a richer one, like a saw or square wave.
+- **Noise** is random numbers. A **filter** shapes it: keeping only the low part makes a rumble (road, thunder, the city), keeping the high part makes a hiss (rain, spraying water), and a "resonant" filter makes it whistle at one pitch (wind, a screeching tyre).
+- **Envelopes** shape the volume over time (a quick start, a slow fade), and **reverb** adds lots of quiet, delayed copies, like echoes off buildings, which makes far-away sounds sound far away.
+- **The engine:** a four-cylinder engine fires twice every turn, so at 900 rpm it makes 30 thumps a second and at 6,500 rpm about 217: that's its pitch. Each firing is slightly stronger or weaker than the last (real engines are never perfectly even), plus the roar of the exhaust. Seven of these are made, at different engine speeds.
+- **Loops** (the engine, rain, wind...) are made so their end joins seamlessly onto their start, so they can repeat for ever without a click.
+- **The music** is written note by note in code: chords, bass lines, melodies (some made up by the computer, moving up and down a scale) and drums (a kick drum is a deep tone that quickly drops in pitch; a snare and hi-hats are bursts of noise). Notes are placed on a beat grid, with "swing" for the jazz and lo-fi stations.
+
+**Playing them** (`audio.py`). Each looping sound plays all the time on its own channel, and every frame its volume is turned up or down to match the game, smoothly, so nothing clicks or piles up:
+
+- The engine's speed comes from a pretend automatic gearbox: `rpm = speed in km/h x gear ratio`. It changes up at about 5,600 rpm when you're accelerating hard (3,000 when cruising) and down when the revs fall below 1,500. All seven engine loops play at once, and only the two nearest the engine's speed are heard, blended so the total loudness stays the same.
+- Sounds that play once (sirens, chimes, crashes) each have a channel of their own kind, so a new one replaces the old instead of stacking up, and bumps have a short pause so one crash makes one sound.
+- The radio streams its music from a file with `pygame.mixer.music`, so only one station plays at a time. Volume and mute apply to everything.
+- Every sound is looked up by name when the game starts. A missing or broken file just leaves that sound out, and if the computer has no sound device at all, the sound system switches itself off and the game runs silently.
