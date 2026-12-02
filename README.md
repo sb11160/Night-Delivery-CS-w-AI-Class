@@ -137,12 +137,21 @@ Or play the web version in a browser, with nothing to install: https://sb11160.g
 
 The web version runs the very same Python code, inside the browser. It's made with **pygbag**, which runs Python itself in the browser (Python compiled to WebAssembly) together with a web version of pygame. Running there, Python is about four times slower than on a computer, so a few things are different (`LITE` in `renderer3d.py`):
 
-- The 3D view is drawn at half size (512 x 360) and stretched to fill the screen. The writing on top (the HUD, the menus, the customers) is still drawn at full size, so it stays sharp.
+- The 3D view is drawn at half size (512 x 360) and doubled with **scale2x**, which smooths diagonal edges without blurring them. The writing on top (the HUD, the menus, the customers) is still drawn at full size, so it stays sharp.
 - The city is drawn less far into the distance (the fog closes in sooner), and there are fewer raindrops.
 - A slow frame is allowed to count for up to 1/15 of a second (instead of 1/20), so the game doesn't go into slow motion.
-- The sounds are OGG files instead of WAV, because browsers can't play the WAVs (they're also a tenth of the size).
+- **Sound:** the sounds are OGG files instead of WAV, because browsers can't play the WAVs (they're also a tenth of the size). The browser mixes the sound between frames, so it uses a much bigger sound buffer (8,192 samples, about a fifth of a second, instead of 512): with the small one the sound ran out between frames and crackled. The sound pauses while the game's tab is hidden (otherwise the game would stop but its rain and engine sounds would carry on), and Quit stops it completely.
 - Your progress is saved in the browser's own storage (`localStorage`) instead of `savegame.json`.
 - The game loop in `main.py` is `async`: at the end of every frame it hands control back to the browser so the frame can be shown. On a computer that makes no difference.
+
+**Making it fast enough.** Measured in the browser, the first try ran at about 7 frames a second. Timing every part of a frame showed where the time went, and these changes (which help on a computer too) brought it to about 25:
+
+| Change | Frames a second |
+|---|---|
+| First try (full size) | 7.5 |
+| 3D view at half size, nearer fog | 17 |
+| Panels behind the writing made by darkening the screen, instead of blending a see-through picture every frame; scale2x instead of smooth stretching | 23 |
+| Each panel's writing drawn once and reused until it changes; the renderer only looks at things in the squares of the map near the camera (`Grid` in `renderer3d.py`) instead of all 1,700 road markings every frame | 25 |
 
 To build it: `pip install pygbag soundfile`, then `python tools/build_web.py`. That copies the code into `build/night-deliveries/`, converts the sounds, and runs pygbag, which puts the web page (`index.html` and the game packed in a file) in `build/night-deliveries/build/web/`. Those files are on the `gh-pages` branch of this repository, which GitHub Pages turns into the website.
 

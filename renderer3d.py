@@ -73,7 +73,13 @@ import pygame
 # distance (the fog closes in sooner). Setting NIGHT_DELIVERIES_LITE=1 does
 # the same on a computer.
 LITE = sys.platform == "emscripten" or bool(os.environ.get("NIGHT_DELIVERIES_LITE"))
-RENDER_SCALE = 0.5 if LITE else 1
+# The size the 3D view is drawn at, compared to the screen (1 = full size).
+# NIGHT_DELIVERIES_SCALE can set it, to try other sizes.
+RENDER_SCALE = float(os.environ.get("NIGHT_DELIVERIES_SCALE", 0.5 if LITE else 1))
+# How a smaller view is stretched to fill the screen: "scale2x" (doubles the
+# size and smooths the edges without blurring: only for exactly half size),
+# "smooth" (softer) or "pixels" (blocky). NIGHT_DELIVERIES_STRETCH can set it.
+STRETCH = os.environ.get("NIGHT_DELIVERIES_STRETCH", "scale2x" if RENDER_SCALE == 0.5 else "smooth")
 
 # ----------------------------------------------------------------------------
 # Camera settings
@@ -94,8 +100,8 @@ LAMP_DISTANCE = 1300      # streetlights further than this aren't drawn
 LAMP_HAZE_DISTANCE = 800  # the soft haze around a streetlight is only drawn closer than this
 REFLECTION_DISTANCE = 900
 LIGHT_MAP_SCALE = 2       # the light map is drawn at half size (light is soft anyway)
+FOCAL, HORIZON_Y = round(FOCAL * RENDER_SCALE), round(HORIZON_Y * RENDER_SCALE)   # (to match the view's size)
 if LITE:
-    FOCAL, HORIZON_Y = FOCAL // 2, HORIZON_Y // 2      # (the view is drawn at half size)
     VIEW_DISTANCE, GROUND_DISTANCE, MARKING_DISTANCE = 1250, 950, 550
     WINDOW_DISTANCE, LAMP_DISTANCE, LAMP_HAZE_DISTANCE, REFLECTION_DISTANCE = 700, 850, 450, 450
 
@@ -655,6 +661,37 @@ def build_car_model():
 # The renderer
 # ----------------------------------------------------------------------------
 
+class Grid:
+    """Things in the city sorted into squares of the map, so the renderer
+    only has to look at the ones near the camera each frame, not all of
+    them (there are about 1,700 road markings, for a start).
+
+    position(thing) gives where a thing is. Very big things (always(thing)
+    is True) are always included. near() keeps the things in their original
+    order, so they're drawn in the same order as before."""
+    SIZE = 400
+
+    def __init__(self, things, position, always=lambda thing: False):
+        self.cells = {}
+        self.always = []
+        for index, thing in enumerate(things):
+            if always(thing):
+                self.always.append((index, thing))
+            else:
+                x, y = position(thing)
+                self.cells.setdefault((int(x // self.SIZE), int(y // self.SIZE)), []).append((index, thing))
+
+    def near(self, x, y, reach):
+        """Everything within about `reach` of (x, y) (whole squares, so sometimes a little more)."""
+        size = self.SIZE
+        found = list(self.always)
+        for i in range(int((x - reach) // size), int((x + reach) // size) + 1):
+            for j in range(int((y - reach) // size), int((y + reach) // size) + 1):
+                found += self.cells.get((i, j), ())
+        found.sort(key=lambda pair: pair[0])
+        return [thing for _, thing in found]
+
+
 class Renderer:
     def __init__(self, city, screen_w, screen_h, world_w, world_h, building_colors):
         self.w, self.h = screen_w, screen_h
@@ -695,6 +732,12 @@ class Renderer:
         self.lamp_grid = {}
         for lamp in self.lamps:
             self.lamp_grid.setdefault((int(lamp.hx // 200), int(lamp.hy // 200)), []).append(lamp)
+        # The same idea for drawing: each frame, only the things in the squares
+        # near the camera are looked at, instead of everything in the city.
+        self.ground_near = Grid(self.ground, lambda g: g[0].center, lambda g: max(g[0].size) > 1000)
+        self.markings_near = Grid(self.markings, lambda m: (m[0], m[1]))
+        self.lamps_near = Grid(self.lamps, lambda lamp: (lamp.x, lamp.y))
+        self.trees_near = Grid(self.trees, lambda tree: (tree[0], tree[1]))
 
         # Pictures made once at the start.
         self.panorama, self.cloudy_panorama, self.px_per_degree = make_panorama(screen_w, rng)
@@ -739,7 +782,7 @@ class Renderer:
         self.white_pool = make_glow(64, (90, 90, 100))
         self.beams = {}
         self.car_faces = build_car_model()
-        self.label_font = pygame.font.SysFont("consolas,couriernew,arial", 15 if RENDER_SCALE == 1 else 9, bold=True)
+        self.label_font = pygame.font.SysFont("consolas,couriernew,arial", max(9, round(15 * RENDER_SCALE)), bold=True)
         self.canvas = pygame.Surface((screen_w, screen_h))   # (see draw_on)
         self.labels = {}
         self.scaled_cache = {}
@@ -850,7 +893,12 @@ class Renderer:
             self.draw(screen, *args, **kwargs)
         else:
             self.draw(self.canvas, *args, **kwargs)
-            pygame.transform.scale(self.canvas, screen.get_size(), screen)
+            if STRETCH == "scale2x" and screen.get_size() == (self.w * 2, self.h * 2):
+                pygame.transform.scale2x(self.canvas, screen)
+            elif STRETCH == "pixels":
+                pygame.transform.scale(self.canvas, screen.get_size(), screen)
+            else:
+                pygame.transform.smoothscale(self.canvas, screen.get_size(), screen)
 
     def draw(self, screen, car, marker, time, lights, weather=None, rain=None, extras=()):
         """Draw the whole 3D view.
@@ -896,9 +944,9 @@ class Renderer:
             if all(d < NEAR for _, d, _ in corners) or self.off_to_one_side(corners):
                 continue
             items.append((dist + 30, self.draw_building, b))
-        for lamp in self.lamps:
+        for lamp in self.lamps_near.near(cam.x, cam.y, self.lamp_distance + 60):
             self.add_point_item(items, lamp.x, lamp.y, self.draw_lamp, lamp, self.lamp_distance)
-        for tree in self.trees:
+        for tree in self.trees_near.near(cam.x, cam.y, self.view_distance + 60):
             self.add_point_item(items, tree[0], tree[1], self.draw_tree, tree, self.view_distance)
         if marker:
             self.add_point_item(items, marker[0], marker[1], self.draw_beacon, marker, VIEW_DISTANCE)
@@ -989,14 +1037,14 @@ class Renderer:
         """Road, sidewalks, grass and markings, in their fully lit colors."""
         cam = self.camera
         screen.fill(self.road_color, (0, HORIZON_Y, self.w, self.h - HORIZON_Y))
-        for rect, color, outline, max_depth in self.ground:
+        for rect, color, outline, max_depth in self.ground_near.near(cam.x, cam.y, GROUND_DISTANCE + 260):
             points = self.ground_points(rect, max_depth)
             if points:
                 pygame.draw.polygon(screen, color, points)
                 if outline:
                     pygame.draw.polygon(screen, outline, points, 2)
         slope = self.view_slope
-        for mx, my, radius, rect, color in self.markings:
+        for mx, my, radius, rect, color in self.markings_near.near(cam.x, cam.y, MARKING_DISTANCE + 100):
             side, depth, _ = cam.to_camera(mx, my)
             if depth < -radius or depth > MARKING_DISTANCE or abs(side) > depth * slope + radius:
                 continue
@@ -1050,7 +1098,8 @@ class Renderer:
             lm.fill((k, k, k), special_flags=pygame.BLEND_RGB_MULT)
         time = self.time
 
-        for lamp in self.lamps:
+        cam = self.camera
+        for lamp in self.lamps_near.near(cam.x, cam.y, GROUND_DISTANCE + POOL_RADIUS + 60):
             b = lamp.brightness(time)
             if b > 0.5:
                 self.ground_glow(lm, self.lamp_glows[lamp.color]["pool"], lamp.px, lamp.py, POOL_RADIUS)
@@ -1234,7 +1283,7 @@ class Renderer:
 
         # The lights are soft glows, added on top: streetlights, the delivery
         # beacon and the car's own lights.
-        for lamp in self.lamps:
+        for lamp in self.lamps_near.near(cam.x, cam.y, REFLECTION_DISTANCE + 60):
             side, depth, _ = cam.to_camera(lamp.hx, lamp.hy)
             if depth < 60 or depth > REFLECTION_DISTANCE or abs(side) > depth * slope + 40:
                 continue

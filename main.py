@@ -31,6 +31,7 @@ Run it with:  python main.py
 import asyncio
 import math
 import random
+import sys
 from collections import namedtuple
 
 import pygame
@@ -51,6 +52,7 @@ from weather import RainEffects, Weather
 # ----------------------------------------------------------------------------
 SCREEN_W, SCREEN_H = 1024, 720
 FPS = 60
+IN_BROWSER = sys.platform == "emscripten"     # the web version (see "The web version" in README.md)
 # The size the 3D view is drawn at: the whole screen, or half of it in the
 # web version, where it's then stretched to fill the screen (see renderer3d.py).
 VIEW_W, VIEW_H = int(SCREEN_W * RENDER_SCALE), int(SCREEN_H * RENDER_SCALE)
@@ -922,6 +924,25 @@ def make_font(size, bold=False):
     return CachedFont(size, bold)
 
 
+def darken(screen, rect, alpha=170):
+    """The see-through dark panels behind the writing: the screen behind is
+    darkened, which looks exactly like black laid over it at this opacity
+    (0 to 255), but is much quicker than making and blending a see-through
+    picture every frame (that matters in the web version)."""
+    k = 255 - int(alpha)
+    screen.fill((k, k, k), rect, special_flags=pygame.BLEND_RGB_MULT)
+
+
+def text_layer(width, height):
+    """A picture to put a panel's writing on, made once and then reused while
+    the writing stays the same (drawing lots of text every frame is slow in
+    the web version). It's black, and black counts as see-through."""
+    layer = pygame.Surface((width, height))
+    layer.fill((0, 0, 0))
+    layer.set_colorkey((0, 0, 0))
+    return layer
+
+
 class Game:
     CONTROLS = [
         ("W / Up", "Accelerate"),
@@ -1191,10 +1212,33 @@ class Game:
             return
         text = self.small_font.render("Progress saved", True, MONEY_COLOR)
         box = text.get_rect(midbottom=(SCREEN_W // 2, SCREEN_H - 14)).inflate(20, 8)
-        panel = pygame.Surface(box.size, pygame.SRCALPHA)
-        panel.fill((0, 0, 0, int(170 * min(1.0, self.saved_note))))
-        screen.blit(panel, box)
+        darken(screen, box, 170 * min(1.0, self.saved_note))
         screen.blit(text, text.get_rect(center=box.center))
+
+    def make_help_layer(self):
+        """The title, and the controls (or a hint about H), as one picture."""
+        title = self.title_font.render("NIGHT DELIVERIES", True, TITLE_COLOR)
+        if self.show_help:
+            rows = [(self.font.render(k, True, KEY_COLOR), self.font.render(a, True, TEXT_COLOR))
+                    for k, a in self.CONTROLS]
+            key_col = max(k.get_width() for k, _ in rows) + 24
+            width = max(title.get_width(), key_col + max(a.get_width() for _, a in rows)) + 32
+            height = title.get_height() + 30 + len(rows) * 24
+        else:
+            rows, key_col = [], 0
+            hint = self.font.render("H  Show controls", True, TEXT_COLOR)
+            width = max(title.get_width(), hint.get_width()) + 32
+            height = title.get_height() + 50
+        layer = text_layer(width, height)
+        layer.blit(title, (16, 10))
+        y = 10 + title.get_height() + 14
+        for key_text, action_text in rows:
+            layer.blit(key_text, (16, y))
+            layer.blit(action_text, (16 + key_col, y))
+            y += 24
+        if not self.show_help:
+            layer.blit(hint, (16, y))
+        return layer
 
     def draw_view(self, screen):
         """The 3D view of the city, the car, the traffic, the garage and the current marker."""
@@ -1207,32 +1251,13 @@ class Game:
                               self.weather, self.rain, (self.traffic, self.garage, self.fuel))
 
     def draw_hud(self, screen):
-        title = self.title_font.render("NIGHT DELIVERIES", True, TITLE_COLOR)
-
-        if self.show_help:
-            rows = [(self.font.render(k, True, KEY_COLOR), self.font.render(a, True, TEXT_COLOR))
-                    for k, a in self.CONTROLS]
-            key_col = max(k.get_width() for k, _ in rows) + 24
-            width = max(title.get_width(), key_col + max(a.get_width() for _, a in rows)) + 32
-            height = title.get_height() + 30 + len(rows) * 24
-        else:
-            hint = self.font.render("H  Show controls", True, TEXT_COLOR)
-            width = max(title.get_width(), hint.get_width()) + 32
-            height = title.get_height() + 50
-
-        panel = pygame.Surface((width, height), pygame.SRCALPHA)
-        panel.fill((0, 0, 0, 170))
-        screen.blit(panel, (16, 16))
-        screen.blit(title, (32, 26))
-
-        y = 26 + title.get_height() + 14
-        if self.show_help:
-            for key_text, action_text in rows:
-                screen.blit(key_text, (32, y))
-                screen.blit(action_text, (32 + key_col, y))
-                y += 24
-        else:
-            screen.blit(hint, (32, y))
+        # The title and the controls (the same every frame, so made once).
+        if getattr(self, "help_key", None) != self.show_help:
+            self.help_key = self.show_help
+            self.help_layer = self.make_help_layer()
+        layer = self.help_layer
+        darken(screen, pygame.Rect(16, 16, layer.get_width(), layer.get_height()))
+        screen.blit(layer, (16, 16))
 
         # Speedometer and fuel gauge in the bottom-right corner.
         kmh = abs(self.car.speed) / 4
@@ -1243,9 +1268,7 @@ class Game:
         frame.right = SCREEN_W - 14
         frame.top -= 30                          # room for the fuel gauge
         frame.height += 30
-        panel = pygame.Surface(frame.size, pygame.SRCALPHA)
-        panel.fill((0, 0, 0, 170))
-        screen.blit(panel, frame)
+        darken(screen, frame)
         screen.blit(speed_text, box)
         self.fuel.draw_gauge(screen, frame.left + 14, frame.top + 19, self.small_font)
 
@@ -1259,9 +1282,7 @@ class Game:
         box.width += 30           # room for the icon
         box.x -= 30
         frame = box.inflate(28, 12)
-        panel = pygame.Surface(frame.size, pygame.SRCALPHA)
-        panel.fill((0, 0, 0, 170))
-        screen.blit(panel, frame)
+        darken(screen, frame)
         if weather.since_change < 4:   # (just changed)
             pygame.draw.rect(screen, KEY_COLOR, frame, 1)
         screen.blit(label, (box.x + 30, box.y))
@@ -1597,9 +1618,7 @@ class Game:
         for words, color in labels:
             text = self.small_font.render(words, True, color)
             box = text.get_rect(midtop=(cx, y)).inflate(10, 4)
-            panel = pygame.Surface(box.size, pygame.SRCALPHA)
-            panel.fill((0, 0, 0, 170))
-            screen.blit(panel, box)
+            darken(screen, box)
             screen.blit(text, text.get_rect(center=box.center))
             y = box.bottom + 2
 
@@ -1721,6 +1740,20 @@ class Game:
             else:
                 rows.append([("X  Cancel job", small, DIM_TEXT_COLOR)])
 
+        # The panel's writing is only drawn again when it changes.
+        key = (rep.value, tuple(tuple(piece if piece == "stars" else (piece[0], id(piece[1]), piece[2])
+                                      for piece in row) for row in rows))
+        if key != getattr(self, "panel_key", None):
+            self.panel_key = key
+            self.panel_layer = self.make_panel_layer(rows)
+        layer = self.panel_layer
+        left = SCREEN_W - layer.get_width() - 16
+        self.panel_rect = pygame.Rect(left, 16, layer.get_width(), layer.get_height())
+        darken(screen, self.panel_rect)
+        screen.blit(layer, self.panel_rect)
+
+    def make_panel_layer(self, rows):
+        """The panel's rows as one picture: each row's pieces side by side."""
         stars_width = 5 * 17 - 3
         rendered = []
         for row in rows:
@@ -1728,24 +1761,19 @@ class Game:
             height = max(piece.get_height() for piece in pieces if piece != "stars")
             width = sum(stars_width if piece == "stars" else piece.get_width() for piece in pieces)
             rendered.append((pieces, width, height))
-        width = max(w for _, w, _ in rendered) + 32
-        height = sum(h + 4 for _, _, h in rendered) + 24
-        left = SCREEN_W - width - 16
-        panel = pygame.Surface((width, height), pygame.SRCALPHA)
-        panel.fill((0, 0, 0, 170))
-        screen.blit(panel, (left, 16))
-        self.panel_rect = pygame.Rect(left, 16, width, height)
-        y = 28
+        layer = text_layer(max(w for _, w, _ in rendered) + 32, sum(h + 4 for _, _, h in rendered) + 24)
+        y = 12
         for pieces, _, h in rendered:
-            x = left + 16
+            x = 16
             for piece in pieces:
                 if piece == "stars":
-                    draw_stars(screen, x, y + h // 2, rep.value, 7)
+                    draw_stars(layer, x, y + h // 2, self.reputation.value, 7)
                     x += stars_width
                 else:
-                    screen.blit(piece, (x, y))
+                    layer.blit(piece, (x, y))
                     x += piece.get_width()
             y += h + 4
+        return layer
 
     def job_rows(self, job, start, color=TEXT_COLOR):
         """A job in the panel: its kind, cargo, pay and time limit; the way; and the customer."""
@@ -1781,9 +1809,7 @@ class Game:
         jobs = getattr(self, "panel_rect", None)        # (move left, off the job list)
         if jobs and rect.colliderect(jobs):
             rect.right = max(rect.width + 16, jobs.left - 12)
-        panel = pygame.Surface(rect.size, pygame.SRCALPHA)
-        panel.fill((0, 0, 0, 190))
-        screen.blit(panel, rect)
+        darken(screen, rect, 190)
         pygame.draw.rect(screen, self.target_color() if self.job else MONEY_COLOR, rect, 2)
         y = rect.top + 12
         for p in parts:
@@ -1887,17 +1913,44 @@ class App:
         self.running = False
 
 
+def run_javascript(code):
+    """Run a little JavaScript in the web page (web version only)."""
+    try:
+        import platform
+        platform.window.eval(code)
+    except Exception:
+        pass
+
+
+# In a browser, the game stops when its tab is hidden, but the sound would
+# carry on playing (the rain and engine, over and over). So the sound is
+# paused while the tab is hidden, and comes back when it's shown again.
+PAUSE_SOUND_WHEN_HIDDEN = """
+window.nightDeliveriesPausesSound = true;
+document.addEventListener("visibilitychange", function () {
+    var sound = window.Module && Module.SDL2 && Module.SDL2.audioContext;
+    if (sound) { if (document.hidden) sound.suspend(); else sound.resume(); }
+});
+"""
+STOP_SOUND = "var s = window.Module && Module.SDL2 && Module.SDL2.audioContext; if (s) s.suspend();"
+
+
 async def main():
     """The game loop. It's "async" so the same code also runs in a web
     browser (the web version, made with pygbag): at the end of every frame,
     `await asyncio.sleep(0)` hands control back to the browser so it can show
     the frame. On a computer it makes no difference."""
-    pygame.mixer.pre_init(22050, -16, 2, 512)    # sound settings (a small buffer, so sounds play promptly)
+    # Sound settings. On a computer, a small buffer so sounds play promptly.
+    # In a browser the sound is mixed between frames, which take longer, so it
+    # needs a much bigger buffer (about a fifth of a second) or it crackles.
+    pygame.mixer.pre_init(22050, -16, 2, 8192 if IN_BROWSER else 512)
     pygame.init()
     screen = pygame.display.set_mode((SCREEN_W, SCREEN_H))
     pygame.display.set_caption("Night Deliveries")
     clock = pygame.time.Clock()
     app = App(screen, SaveFile(), Audio())
+    if IN_BROWSER:
+        run_javascript(PAUSE_SOUND_WHEN_HIDDEN)
 
     while app.running:
         # Time since the last frame, in seconds (capped so a hiccup can't
@@ -1910,6 +1963,17 @@ async def main():
         pygame.display.flip()
         await asyncio.sleep(0)
 
+    if IN_BROWSER:
+        # A web page can't close its own tab: stop all the sound and say goodbye.
+        pygame.mixer.stop()
+        pygame.mixer.music.stop()
+        run_javascript(STOP_SOUND)
+        screen.fill((9, 11, 20))
+        words = make_font(28, bold=True).render("Thanks for playing! You can close this tab now.", True, TITLE_COLOR)
+        screen.blit(words, words.get_rect(center=(SCREEN_W // 2, SCREEN_H // 2)))
+        pygame.display.flip()
+        await asyncio.sleep(0)
+        return                       # (pygame.quit() would blank the page, so it's left as it is)
     pygame.quit()
 
 
