@@ -9,6 +9,8 @@ so there are no image or sound files to load.
 
 How the code is split up:
   * main.py       - the game: city layout, car physics, delivery jobs, HUD
+  * customers.py  - the customers (and what they say), delivery deadlines,
+                    and your reputation
   * renderer3d.py - draws the city in 3D from behind the car, plus the
                     lighting, wet-road reflections, skid marks and tire smoke
   * weather.py    - the changing weather and the falling rain
@@ -33,6 +35,8 @@ from collections import namedtuple
 import pygame
 
 from audio import Audio
+from customers import (CUSTOMER_BY_NAME, GIVE_UP, GRADES, KINDS, LATE, PERSONALITIES, RANKS, Reputation,
+                       clock, draw_stars, job_pay, time_limit)
 from fuel import AMBER as FUEL_COLOR, LOW, TANK as FUEL_TANK, FuelSystem, GasStation, draw_pump_icon
 from garage import UPGRADES, Garage, GarageSpot, apply_upgrades
 from home import CityBackdrop, HomeScreen
@@ -398,7 +402,10 @@ def make_puddles(seed, count=80):
 # ----------------------------------------------------------------------------
 
 Place = namedtuple("Place", "name x y")
-Job = namedtuple("Job", "cargo pickup dropoff reward")
+# A delivery job. kind is "relaxed", "standard", "urgent" or "vip"; customer
+# is who it's for; time_limit is in seconds (None = no time limit); route is
+# the distance by road and turns the number of corners on the way.
+Job = namedtuple("Job", "cargo pickup dropoff reward kind customer time_limit route turns")
 
 
 def curb_spot(col, row, side):
@@ -456,12 +463,67 @@ def job_reward(pickup, dropoff):
     return 5 * round((15 + distance / 50) / 5)
 
 
-def make_job_offers(rng, count=3):
-    """Make `count` random jobs, each starting at a different shop."""
+def road_exits(place):
+    """The middles of the two crossroads at the ends of the stretch of road a place is on."""
+    half = ROAD_W / 2
+    i, j = int(place.x // CELL), int(place.y // CELL)
+    if place.y % CELL < ROAD_W:          # on a road running across: crossroads to the left and right
+        return [(i * CELL + half, j * CELL + half), ((i + 1) * CELL + half, j * CELL + half)]
+    return [(i * CELL + half, j * CELL + half), (i * CELL + half, (j + 1) * CELL + half)]   # up and down
+
+
+def road_route(a, b):
+    """The shortest way by road from place a to place b.
+
+    Returns (the points along the way, the distance, the number of corners).
+    The roads are a grid, so the way goes from a to a crossroads at one end
+    of its road, along one road and then (round one corner) another, to a
+    crossroads at one end of b's road, then to b."""
+    across = a.y % CELL < ROAD_W           # is a on a road running across?
+    choices = []
+    if road_exits(a) == road_exits(b):     # on the same stretch of road: straight there
+        choices.append([(a.x, a.y), (b.x, b.y)])
+    for start in road_exits(a):
+        for end in road_exits(b):
+            points = [(a.x, a.y), start]
+            if start[0] != end[0] and start[1] != end[1]:
+                # Keep going the same way at the first crossroads, then turn once.
+                points.append((end[0], start[1]) if across else (start[0], end[1]))
+            points += [end, (b.x, b.y)]
+            choices.append([p for k, p in enumerate(points) if k == 0 or p != points[k - 1]])
+    best = None
+    for points in choices:
+        length = sum(math.dist(p, q) for p, q in zip(points, points[1:]))
+        turns = 0
+        for p, q, s in zip(points, points[1:], points[2:]):
+            first = math.atan2(q[1] - p[1], q[0] - p[0])
+            second = math.atan2(s[1] - q[1], s[0] - q[0])
+            if abs((second - first + math.pi) % math.tau - math.pi) > math.radians(30):
+                turns += 1
+        if best is None or (length, turns) < (best[1], best[2]):
+            best = (points, length, turns)
+    return best
+
+
+def make_job(cargo, pickup, dropoff, kind, customer, pay_rate):
+    """A delivery job: the pay comes from the distance, the kind of job and
+    your rank; the time limit from the way by road, the kind of job and the customer."""
+    _, route, turns = road_route(pickup, dropoff)
+    reward = job_pay(job_reward(pickup, dropoff), kind, pay_rate)
+    return Job(cargo, pickup, dropoff, reward, kind, customer, time_limit(route, turns, kind, customer),
+               route, turns)
+
+
+def make_job_offers(rng, reputation=None):
+    """Random jobs, each starting at a different shop. Your reputation decides
+    how many there are (2 or 3), the kinds of job, the customers and the pay."""
+    reputation = reputation or Reputation(rng=rng)
     offers = []
-    for pickup, cargo in rng.sample(PICKUP_PLACES, count):
+    for pickup, cargo in rng.sample(PICKUP_PLACES, reputation.offer_count()):
         dropoff = rng.choice(DROPOFF_PLACES)
-        offers.append(Job(cargo, pickup, dropoff, job_reward(pickup, dropoff)))
+        kind = reputation.choose_kind(rng, cargo)
+        customer = reputation.choose_customer(rng, kind, [job.customer for job in offers])
+        offers.append(make_job(cargo, pickup, dropoff, kind, customer, reputation.rank().pay))
     return offers
 
 
@@ -503,9 +565,10 @@ def number(value, default):
     return float(value)
 
 
-def saved_job(data):
+def saved_job(data, reputation):
     """A job from the save file, or None if it's missing or doesn't make sense.
-    (The reward is worked out again from the places, the same way as always.)"""
+    (The reward and time limit are worked out again from the places, the kind
+    of job and the customer, the same way as always.)"""
     if not isinstance(data, dict) or not isinstance(data.get("pickup"), str) \
             or not isinstance(data.get("dropoff"), str):
         return None
@@ -513,7 +576,13 @@ def saved_job(data):
     if shop is None or dropoff is None:
         return None
     pickup, cargo = shop
-    return Job(cargo, pickup, dropoff, job_reward(pickup, dropoff))
+    # Saves from before customers and deadlines (version 12) have no kind of
+    # job: those jobs carry on with no time limit.
+    kind = data.get("kind") if data.get("kind") in KINDS else "relaxed"
+    customer = CUSTOMER_BY_NAME.get(data.get("customer"))
+    if customer is None or (customer.personality == "celebrity") != (kind == "vip"):
+        customer = reputation.choose_customer(random.Random(dropoff.name), kind)
+    return make_job(cargo, pickup, dropoff, kind, customer, reputation.rank().pay)
 
 
 def move_towards(value, target, step):
@@ -854,6 +923,7 @@ class Game:
         ("Space", "Handbrake (drift)"),
         ("1 / 2 / 3", "Choose a job"),
         ("X", "Cancel job"),
+        ("Enter", "Talk to the customer"),
         ("L", "Headlights on/off"),
         ("F", "Change weather"),
         ("Q / E", "Radio on-off / station"),
@@ -908,9 +978,17 @@ class Game:
         self.money = 0
         self.deliveries = 0
         self.total_earned = 0        # all the money ever earned from deliveries
-        self.job_offers = make_job_offers(self.rng)
+        self.reputation = Reputation(rng=self.rng)   # and what the customers think of you (customers.py)
+        self.job_offers = make_job_offers(self.rng, self.reputation)
         self.job = None              # the job being worked on right now
         self.has_package = False     # True once the package is in the car
+        self.job_clock = 0.0         # seconds since the package was picked up (the customer is waiting)
+        self.deadline_warned = 0     # warnings given so far: 1 = hurry, 2 = late, 3 = very late
+        self.abandon_time = 0.0      # seconds left to press X again to abandon the package
+        self.chat = None             # the customer at the door after a delivery (the game waits)
+        self.chat_background = None
+        self.after_chat = ("", "")   # the message to show once the customer has finished
+        self.reputation_note = (0, 0.0)     # a change in reputation, shown by the stars for a moment
         self.message = ("", "")      # pop-up message and a smaller line under it
         self.message_time = 0.0      # seconds left to show the message
         self.time = 0.0              # total time played, used to animate markers
@@ -925,6 +1003,13 @@ class Game:
     }
 
     def handle_key(self, key):
+        if self.chat is not None:
+            # The customer is talking: Enter or Space shows all the words, then carries on.
+            if key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
+                self.press_chat()
+            elif key == pygame.K_ESCAPE:
+                self.press_chat(close=True)
+            return
         if self.garage.open:
             # In the garage the keys work the menu (buying uses the money from deliveries).
             owned = self.garage.upgrades_owned()
@@ -945,10 +1030,13 @@ class Game:
         elif key == pygame.K_h:
             self.show_help = not self.show_help
         elif key in self.JOB_KEYS:
-            if self.job is None:
+            if self.job is not None:
+                self.show_message("You already have a job", "Finish it, or press X to cancel it")
+            elif self.JOB_KEYS[key] < len(self.job_offers):
                 self.start_job(self.JOB_KEYS[key])
             else:
-                self.show_message("You already have a job", "Finish it, or press X to cancel it")
+                self.show_message("Only 2 jobs are offered to you",
+                                  f"Your reputation is too low: reach {RANKS[1].lowest} for a 3rd")
         elif key == pygame.K_x and self.job is not None:
             self.cancel_job()
         elif key == pygame.K_l:
@@ -959,6 +1047,10 @@ class Game:
             self.show_message(self.weather.choose_next(), "Press F again to change the weather")
 
     def handle_mouse(self, event):
+        if self.chat is not None:
+            if event.type == pygame.MOUSEBUTTONDOWN:
+                self.press_chat()
+            return
         if self.fuel.open:
             self.fuel.handle_mouse(event, self)
             if not self.fuel.open:
@@ -975,6 +1067,10 @@ class Game:
 
     def update(self, dt, throttle, steer, handbrake=False):
         self.saved_note = max(0.0, self.saved_note - dt)
+        if self.chat is not None:
+            # The game waits while the customer talks.
+            self.chat.update(dt)
+            return
         if self.garage.open:
             # The game waits while you're in the garage.
             self.garage.update(dt)
@@ -995,7 +1091,10 @@ class Game:
         self.traffic.update(dt, self.car, self.solids, self.renderer.camera, self.weather.rain)
         self.time += dt
         self.message_time = max(0.0, self.message_time - dt)
-        self.update_mission()
+        self.abandon_time = max(0.0, self.abandon_time - dt)
+        change, seconds = self.reputation_note
+        self.reputation_note = (change, max(0.0, seconds - dt))
+        self.update_mission(dt)
         self.garage.check_enter(self.car)
         self.fuel.update(self, dt)               # burn fuel, warnings, and the pumps
         self.renderer.camera.follow(self.car, dt, self.camera_blocked)
@@ -1039,10 +1138,19 @@ class Game:
         return any(rect.collidepoint(x, y) for rect in self.building_rects)
 
     def menu_open(self):
-        """True while the garage or a gas pump is showing (the game waits)."""
-        return self.garage.open or self.fuel.open
+        """True while the garage, a gas pump or a customer is showing (the game waits)."""
+        return self.garage.open or self.fuel.open or self.chat is not None
 
     def draw(self, screen):
+        if self.chat is not None:
+            # The customer, in front of the darkened street (drawn once, then kept).
+            if self.chat_background is None:
+                self.draw_street(screen)
+                self.chat_background = screen.copy()
+                self.chat_background.fill((120, 118, 128), special_flags=pygame.BLEND_RGB_MULT)
+            screen.blit(self.chat_background, (0, 0))
+            self.chat.draw(screen)
+            return
         if self.fuel.open:
             if self.fuel.background is None:
                 self.draw_view(screen)
@@ -1056,6 +1164,10 @@ class Game:
                 self.garage.set_background(screen)
             self.garage.draw_menu(screen, self.money)
             return
+        self.draw_street(screen)
+
+    def draw_street(self, screen):
+        """The normal view while driving: the 3D city..."""
         self.draw_view(screen)
         # ...then the flat information on top of it.
         self.draw_compass(screen)
@@ -1168,19 +1280,62 @@ class Game:
     # ------------------------------------------------------------------
     # A job has two steps: drive to the green pickup marker to collect the
     # package, then drive to the orange marker to deliver it and get paid.
+    # Most jobs have a time limit, which starts when you pick the package up.
+    # When you arrive, the customer comes to the door (customers.py).
+
+    def job_keys(self):
+        return "1, 2 or 3" if len(self.job_offers) == 3 else "1 or 2"
 
     def start_job(self, index):
         self.job = self.job_offers[index]
         self.has_package = False
-        self.show_message(f"Job accepted: {self.job.cargo} (${self.job.reward})",
-                          f"Pick it up at {self.job.pickup.name} (green marker)")
+        self.job_clock = 0.0
+        self.deadline_warned = 0
+        job = self.job
+        label = KINDS[job.kind].label
+        if job.time_limit is None:
+            detail = f"Pick it up at {job.pickup.name} (green marker) - no rush"
+        else:
+            detail = f"Pick it up at {job.pickup.name}: then you have {clock(job.time_limit)}"
+        self.show_message(f"{label + ' j' if label else 'J'}ob accepted: {job.cargo} (${job.reward})", detail)
         self.save()
 
     def cancel_job(self):
+        """X: cancel the job. Before the pickup it costs a little reputation.
+        With the package in the car it's a failed delivery, so X has to be
+        pressed twice."""
+        job = self.job
+        if self.has_package:
+            if self.abandon_time <= 0:
+                self.abandon_time = 3.0
+                loss = -round(GRADES["failed"].reputation * KINDS[job.kind].stakes)
+                self.show_message(f"Abandon the {job.cargo.lower()}?",
+                                  f"Press X again: it counts as a failed delivery (-{loss} reputation)")
+            else:
+                self.fail_delivery("abandoned")
+            return
+        change = self.reputation.cancel()
+        self.end_job()
+        self.note_reputation(change)
+        self.show_message("Job cancelled" + (f"  ({change} reputation)" if change else ""),
+                          f"Choose another job with {self.job_keys()}")
+        self.save()
+
+    def end_job(self):
+        """The job is over: new jobs are offered (to suit your reputation now)."""
         self.job = None
         self.has_package = False
-        self.show_message("Job cancelled", "Choose another job with 1, 2 or 3")
-        self.save()
+        self.job_clock = 0.0
+        self.deadline_warned = 0
+        self.abandon_time = 0.0
+        self.job_offers = make_job_offers(self.rng, self.reputation)
+
+    def time_left(self):
+        """Seconds left to deliver the package (negative when late), or None
+        if there's no clock running."""
+        if self.job is None or not self.has_package or self.job.time_limit is None:
+            return None
+        return self.job.time_limit - self.job_clock
 
     def target(self):
         """The place the player should drive to next (None if no job)."""
@@ -1195,24 +1350,91 @@ class Game:
         target = self.target()
         return math.hypot(target.x - self.car.x, target.y - self.car.y)
 
-    def update_mission(self):
-        if self.job is None or self.distance_to_target() > ARRIVE_RADIUS:
+    def update_mission(self, dt=0.0):
+        if self.job is None:
             return
         job = self.job
+        if self.has_package:
+            self.job_clock += dt
+            if self.check_deadline():
+                return               # (the customer gave up waiting)
+        if self.distance_to_target() > ARRIVE_RADIUS:
+            return
         if not self.has_package:
             self.has_package = True
-            self.show_message(f"Picked up the {job.cargo}!",
-                              f"Deliver it to {job.dropoff.name} (orange marker)")
+            self.job_clock = 0.0
+            if job.time_limit is None:
+                detail = f"Deliver it to {job.dropoff.name} (orange marker) - no rush"
+            else:
+                detail = f"Deliver it to {job.dropoff.name} within {clock(job.time_limit)} (orange marker)"
+            self.show_message(f"Picked up the {job.cargo}!", detail)
+            self.save()
         else:
-            self.money += job.reward
-            self.total_earned += job.reward
-            self.deliveries += 1
-            self.job = None
-            self.has_package = False
-            self.job_offers = make_job_offers(self.rng)
-            self.show_message(f"Delivered!  +${job.reward}",
-                              "New jobs are ready: press 1, 2 or 3")
-        self.save()                  # (after picking up the package, and after delivering it)
+            self.deliver()
+
+    def check_deadline(self):
+        """Warnings as the time runs out, and the customer giving up at twice
+        the time limit. Returns True if they gave up."""
+        limit = self.job.time_limit
+        if limit is None:
+            return False
+        left = limit - self.job_clock
+        if self.job_clock >= limit * GIVE_UP:
+            self.fail_delivery("gave_up")
+            return True
+        if self.job_clock > limit * LATE and self.deadline_warned < 3:
+            self.deadline_warned = 3
+            self.show_message("Very late!", f"Deliver it in {clock(limit * GIVE_UP - self.job_clock)} "
+                                            "or the customer will cancel the order")
+        elif left < 0 and self.deadline_warned < 2:
+            self.deadline_warned = 2
+            self.show_message("You're late!", "The customer is waiting, and the pay is going down")
+        elif left <= min(15, limit / 3) and self.deadline_warned < 1:
+            self.deadline_warned = 1
+            self.show_message("Hurry!", f"{clock(left)} left to reach {self.job.dropoff.name}")
+        return False
+
+    def deliver(self):
+        """At the door: the customer works out how it went (customers.py), pays, and talks to you."""
+        result = self.reputation.finish(self.job, self.job_clock)
+        self.money += result.total
+        self.total_earned += result.total
+        self.deliveries += 1
+        self.car.vx = self.car.vy = 0.0          # you pull up at the door
+        self.open_chat(result)
+
+    def fail_delivery(self, reason):
+        """The customer gave up waiting ("gave_up"), or you abandoned the package ("abandoned")."""
+        self.open_chat(self.reputation.fail(self.job, self.job_clock, reason))
+
+    def open_chat(self, result):
+        rank = self.reputation.rank()
+        old_rank = [r for r in RANKS if r.lowest <= self.reputation.value - result.reputation_change][-1]
+        self.end_job()
+        self.chat = self.reputation.conversation(result)
+        self.chat_background = None
+        self.message_time = 0.0
+        self.note_reputation(result.reputation_change)
+        # What to say once the customer has finished: a new rank, or the new jobs.
+        if rank.lowest > old_rank.lowest:
+            self.after_chat = (f"Promoted: {rank.name}!", f"Your reputation unlocked {rank.unlocks}")
+        elif rank.lowest < old_rank.lowest:
+            self.after_chat = (f"Your reputation fell to {rank.name}",
+                               "You'll be offered fewer, lower-paying jobs until it's back up")
+        else:
+            self.after_chat = ("New jobs are ready", f"Press {self.job_keys()} (jobs are listed top right)")
+        self.save()                  # (after every delivery, and failed delivery)
+
+    def press_chat(self, close=False):
+        """Enter, Space or a click while the customer is talking."""
+        if self.chat.press() or close:
+            self.chat = None
+            self.chat_background = None
+            self.show_message(*self.after_chat)
+
+    def note_reputation(self, change):
+        if change:
+            self.reputation_note = (change, 4.0)
 
     def show_message(self, text, detail=""):
         self.message = (text, detail)
@@ -1240,16 +1462,21 @@ class Game:
         """Everything worth keeping between games, as a dictionary for the JSON save file."""
         def job_data(job):
             return {"cargo": job.cargo, "pickup": job.pickup.name, "dropoff": job.dropoff.name,
-                    "reward": job.reward}
+                    "reward": job.reward, "kind": job.kind, "customer": job.customer.name,
+                    "time_limit": job.time_limit}
 
+        job = None
+        if self.job is not None:
+            job = dict(job_data(self.job), has_package=self.has_package, clock=round(self.job_clock, 1))
         return {
             "money": self.money,
             "deliveries": self.deliveries,
             "total_earned": self.total_earned,
             "play_time": round(self.time, 1),
+            "reputation": self.reputation.save_data(),
             "upgrades": dict(self.garage.levels),
             "spent_at_garage": self.garage.spent,
-            "job": None if self.job is None else dict(job_data(self.job), has_package=self.has_package),
+            "job": job,
             "job_offers": [job_data(job) for job in self.job_offers],
             "car": {"x": round(self.car.x, 1), "y": round(self.car.y, 1), "angle": round(self.car.angle, 1)},
             "fuel": round(self.fuel.fuel, 2),
@@ -1275,12 +1502,23 @@ class Game:
         apply_upgrades(self.car, self.garage.levels)
         self.garage.spent = whole_number(data.get("spent_at_garage"), 0)
 
-        # The job in progress, and the jobs on offer.
+        # Reputation, and the record of your deliveries (an old save starts on 50).
+        self.reputation.load(data.get("reputation"), whole_number)
+
+        # The job in progress, and the jobs on offer. (Offers from a save made
+        # before there were kinds of job are replaced with new ones.)
         offers = data.get("job_offers") if isinstance(data.get("job_offers"), list) else []
-        offers = [job for job in map(saved_job, offers) if job]
-        self.job_offers = offers if len(offers) == 3 else make_job_offers(self.rng)
-        self.job = saved_job(data.get("job"))
+        current = all(isinstance(job, dict) and job.get("kind") in KINDS for job in offers)
+        offers = [job for job in (saved_job(job, self.reputation) for job in offers) if job]
+        if current and len(offers) == self.reputation.offer_count():
+            self.job_offers = offers
+        else:
+            self.job_offers = make_job_offers(self.rng, self.reputation)
+        self.job = saved_job(data.get("job"), self.reputation)
         self.has_package = bool(self.job and data["job"].get("has_package") is True)
+        self.job_clock = number(data["job"].get("clock"), 0.0) if self.has_package else 0.0
+        self.job_clock = max(0.0, self.job_clock)
+        self.deadline_warned = 0
 
         # The car goes back where it was, if that's on the road.
         car = data.get("car") if isinstance(data.get("car"), dict) else {}
@@ -1338,6 +1576,9 @@ class Game:
                      point(angle, radius * 0.15), point(angle - 2.5, radius * 0.5)]
             pygame.draw.polygon(screen, self.target_color(), arrow)
             labels.append((f"{self.distance_to_target() / 10:.0f} m", TEXT_COLOR))
+            left = self.time_left()
+            if left is not None:
+                labels.append(self.countdown(left))
         if low_fuel:
             station = self.fuel.nearest(self.car.x, self.car.y)
             x, y = point(bearing(*station.bay.center), radius)
@@ -1406,44 +1647,117 @@ class Game:
         pygame.draw.polygon(screen, (255, 255, 255), arrow)
         pygame.draw.polygon(screen, (0, 0, 0), arrow, 1)
 
+    def countdown(self, left):
+        """The time left to deliver, as words and a color: green, then amber
+        in the last third, then flashing red when you're late."""
+        limit = self.job.time_limit
+        if left < 0:
+            red = (255, 90, 80) if int(self.time * 3) % 2 == 0 else (255, 170, 160)
+            return f"LATE {clock(-left)}", red
+        color = (120, 230, 140) if left > limit / 3 else (255, 190, 70)
+        return f"{clock(left)} left", color
+
     def draw_mission_panel(self, screen):
-        """Money, plus either the job list or the current job, top right."""
+        """Money, reputation, and either the job list or the current job, top right.
+
+        Each row is made of pieces, put side by side: (words, font, color),
+        or "stars" for the reputation stars."""
         upgrades = self.garage.upgrades_owned()
-        lines = [
-            (f"MONEY  ${self.money}", self.big_font, MONEY_COLOR),
-            (f"Deliveries completed: {self.deliveries}", self.small_font, TEXT_COLOR),
-            (f"Car upgrades: {upgrades}" if upgrades else "Spend money at the garage (G on the map)",
-             self.small_font, DIM_TEXT_COLOR),
-            (" ", self.small_font, TEXT_COLOR),
+        rep = self.reputation
+        rank = rep.rank()
+        stats = rep.stats
+        small, font = self.small_font, self.font
+        delivered = [(f"Deliveries: {self.deliveries}", small, TEXT_COLOR)]
+        if rep.streak >= 2:
+            delivered.append((f"   Streak: {rep.streak} good in a row", small, KEY_COLOR))
+        reputation = [("REPUTATION ", font, KEY_COLOR), "stars", (f" {rep.value} {rank.name}", font, TEXT_COLOR)]
+        change, seconds = self.reputation_note
+        if seconds > 0:
+            reputation.append((f"  {change:+d}", font, (120, 230, 140) if change > 0 else (255, 110, 90)))
+        rows = [
+            [(f"MONEY  ${self.money}", self.big_font, MONEY_COLOR)],
+            delivered,
+            [(f"Car upgrades: {upgrades}" if upgrades else "Spend money at the garage (G on the map)",
+              small, DIM_TEXT_COLOR)],
+            reputation,
+            [(f"Early {stats['early']}  On time {stats['on_time'] + stats['relaxed']}  "
+              f"Late {stats['late'] + stats['very_late']}  Failed {stats['failed']}", small, DIM_TEXT_COLOR)],
+            [(" ", small, TEXT_COLOR)],
         ]
         if self.job is None:
-            lines.append(("CHOOSE A JOB (press 1, 2 or 3)", self.font, KEY_COLOR))
+            rows.append([(f"CHOOSE A JOB (press {self.job_keys()})", font, KEY_COLOR)])
             for number, job in enumerate(self.job_offers, start=1):
-                lines.append((f"[{number}] {job.cargo}  ${job.reward}", self.font, TEXT_COLOR))
-                lines.append((f"    {job.pickup.name} -> {job.dropoff.name}",
-                              self.small_font, DIM_TEXT_COLOR))
+                rows += self.job_rows(job, f"[{number}] ")
+            if len(self.job_offers) < 3:
+                rows.append([(f"[3] Locked: reach {RANKS[1].lowest} reputation", small, DIM_TEXT_COLOR)])
+            later = rep.next_rank()
+            if later:
+                rows.append([(f"Next: {later.unlocks} at {later.lowest}", small, DIM_TEXT_COLOR)])
         else:
             job = self.job
-            lines.append((f"ACTIVE JOB: {job.cargo}  (${job.reward})", self.font, KEY_COLOR))
+            rows += self.job_rows(job, "ACTIVE JOB: ", KEY_COLOR)
             if self.has_package:
-                lines.append((f"Deliver to {job.dropoff.name}", self.font, DROPOFF_COLOR))
+                rows.append([(f"Deliver to {job.dropoff.name}", font, DROPOFF_COLOR)])
             else:
-                lines.append((f"Pick up at {job.pickup.name}", self.font, PICKUP_COLOR))
-            lines.append((f"Distance: {self.distance_to_target() / 10:.0f} m",
-                          self.small_font, TEXT_COLOR))
-            lines.append(("X  Cancel job", self.small_font, DIM_TEXT_COLOR))
+                rows.append([(f"Pick up at {job.pickup.name}", font, PICKUP_COLOR)])
+            left = self.time_left()
+            if left is not None:
+                words, color = self.countdown(left)
+                rows.append([("Time: ", font, TEXT_COLOR), (words, font, color)])
+            elif job.time_limit is not None:
+                rows.append([(f"Time limit {clock(job.time_limit)}, from the pickup", small, TEXT_COLOR)])
+            rows.append([(f"Distance: {self.distance_to_target() / 10:.0f} m", small, TEXT_COLOR)])
+            if self.abandon_time > 0:
+                rows.append([("Press X again to abandon it", small, (255, 110, 90))])
+            elif self.has_package:
+                rows.append([("X  Abandon (a failed delivery)", small, DIM_TEXT_COLOR)])
+            else:
+                rows.append([("X  Cancel job", small, DIM_TEXT_COLOR)])
 
-        rendered = [font.render(text, True, color) for text, font, color in lines]
-        width = max(r.get_width() for r in rendered) + 32
-        height = sum(r.get_height() + 4 for r in rendered) + 24
+        stars_width = 5 * 17 - 3
+        rendered = []
+        for row in rows:
+            pieces = [piece if piece == "stars" else piece[1].render(piece[0], True, piece[2]) for piece in row]
+            height = max(piece.get_height() for piece in pieces if piece != "stars")
+            width = sum(stars_width if piece == "stars" else piece.get_width() for piece in pieces)
+            rendered.append((pieces, width, height))
+        width = max(w for _, w, _ in rendered) + 32
+        height = sum(h + 4 for _, _, h in rendered) + 24
         left = SCREEN_W - width - 16
         panel = pygame.Surface((width, height), pygame.SRCALPHA)
         panel.fill((0, 0, 0, 170))
         screen.blit(panel, (left, 16))
+        self.panel_rect = pygame.Rect(left, 16, width, height)
         y = 28
-        for r in rendered:
-            screen.blit(r, (left + 16, y))
-            y += r.get_height() + 4
+        for pieces, _, h in rendered:
+            x = left + 16
+            for piece in pieces:
+                if piece == "stars":
+                    draw_stars(screen, x, y + h // 2, rep.value, 7)
+                    x += stars_width
+                else:
+                    screen.blit(piece, (x, y))
+                    x += piece.get_width()
+            y += h + 4
+
+    def job_rows(self, job, start, color=TEXT_COLOR):
+        """A job in the panel: its kind, cargo, pay and time limit; the way; and the customer."""
+        kind = KINDS[job.kind]
+        personality = PERSONALITIES[job.customer.personality]
+        first = [(start, self.font, KEY_COLOR if start.startswith("[") else color)]
+        if kind.label:
+            first.append((kind.label + " ", self.font, kind.color))
+        first.append((f"{job.cargo}  ${job.reward}", self.font, color))
+        if self.job is None:
+            limit = "  no rush" if job.time_limit is None else f"  {clock(job.time_limit)}"
+            first.append((limit, self.small_font, kind.color if kind.label else DIM_TEXT_COLOR))
+        indent = "    " if self.job is None else ""
+        rows = [first]
+        if self.job is None:
+            rows.append([(f"{indent}{job.pickup.name} -> {job.dropoff.name}", self.small_font, DIM_TEXT_COLOR)])
+        rows.append([(f"{indent}for {job.customer.name} ", self.small_font, TEXT_COLOR),
+                     (f"({personality.label})", self.small_font, personality.color)])
+        return rows
 
     def draw_message(self, screen):
         """Pop-up message above the car, e.g. "Delivered! +$45"."""
@@ -1457,6 +1771,9 @@ class Game:
         height = sum(p.get_height() + 6 for p in parts) + 18
         rect = pygame.Rect(0, 0, width, height)
         rect.center = (SCREEN_W // 2, SCREEN_H // 2 - 10)
+        jobs = getattr(self, "panel_rect", None)        # (move left, off the job list)
+        if jobs and rect.colliderect(jobs):
+            rect.right = max(rect.width + 16, jobs.left - 12)
         panel = pygame.Surface(rect.size, pygame.SRCALPHA)
         panel.fill((0, 0, 0, 190))
         screen.blit(panel, rect)

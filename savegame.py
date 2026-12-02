@@ -5,18 +5,21 @@ Your progress is kept in a JSON file, savegame.json, in the game's folder.
 JSON is plain text, so you can open the file and read it. It holds:
 
   * your money, the deliveries you've completed and the money you've earned
+  * your reputation, how your deliveries went (early, on time, late...),
+    your best streak, and the customers you've delivered to before
   * the upgrades you've bought at the garage (and what you've spent there)
-  * the job you're doing, and whether the package is already in the car
-  * the three jobs on offer
+  * the job you're doing (its kind and customer), whether the package is
+    already in the car, and how long the customer has been waiting
+  * the jobs on offer
   * where your car is, and how long you've played
   * whether the headlights are on, and the weather you picked (or "auto")
 
 Game.save_data() and Game.load_save() in main.py turn the game into this
 dictionary and back again. This file only reads and writes it.
 
-The game saves by itself: after every delivery, after buying an upgrade,
-when you take, pick up or cancel a job, when you go back to the home screen
-or close the window, and every minute while you drive.
+The game saves by itself: after every delivery (and failed delivery), after
+buying an upgrade, when you take, pick up or cancel a job, when you go back
+to the home screen or close the window, and every minute while you drive.
 """
 
 import datetime
@@ -70,12 +73,16 @@ class SaveFile:
 
 
 def summary(data):
-    """A few words about a save, e.g. "$435 · 12 deliveries · 5 upgrades"."""
+    """A few words about a save, e.g. "$435 · 12 deliveries · 5 upgrades · reputation 62"."""
     upgrades = data.get("upgrades")
     owned = sum(v for v in upgrades.values() if isinstance(v, int)) if isinstance(upgrades, dict) else 0
     deliveries = data.get("deliveries", 0)
-    return (f"${data.get('money', 0)} · {deliveries} deliver{'y' if deliveries == 1 else 'ies'} · "
-            f"{owned} upgrade{'' if owned == 1 else 's'}")
+    words = (f"${data.get('money', 0)} · {deliveries} deliver{'y' if deliveries == 1 else 'ies'} · "
+             f"{owned} upgrade{'' if owned == 1 else 's'}")
+    reputation = data.get("reputation")
+    if isinstance(reputation, dict) and isinstance(reputation.get("value"), int):
+        words += f" · reputation {reputation['value']}"
+    return words
 
 
 def saved_when(data, now=None):

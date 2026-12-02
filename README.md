@@ -2,13 +2,13 @@
 
 A driving game made with Python and pygame, for my Computer Science with AI class (built by vibecoding).
 
-You drive a car around a small city at 2 AM, seen from a camera behind the car like a modern driving game. The city has roads with lane lines and crosswalks, tall buildings with scattered lit windows, parks with trees, and orange streetlights lining every road. Outside the light from your headlights and the streetlights, everything is dark. The car handles like a real (if forgiving) car: it has weight and momentum, its tires can lose grip, and it drifts a little in sharp turns. The weather changes between clear nights, light rain and heavy rain, with wet, reflective roads and puddles. A few other cars drive around the city too, stopping at traffic lights. The money you earn from deliveries can be spent on upgrades for your car at Midnight Motors, the city's garage. The game starts on a home screen, and your progress is saved automatically, so you can carry on where you left off. You can hear it all too: the engine, the tyres, the rain, the city at night, and a car radio with four stations. The car runs on fuel, which you buy at gas stations around the city. Everything is drawn with basic pygame shapes; there are no image files.
+You drive a car around a small city at 2 AM, seen from a camera behind the car like a modern driving game. The city has roads with lane lines and crosswalks, tall buildings with scattered lit windows, parks with trees, and orange streetlights lining every road. Outside the light from your headlights and the streetlights, everything is dark. The car handles like a real (if forgiving) car: it has weight and momentum, its tires can lose grip, and it drifts a little in sharp turns. The weather changes between clear nights, light rain and heavy rain, with wet, reflective roads and puddles. A few other cars drive around the city too, stopping at traffic lights. The money you earn from deliveries can be spent on upgrades for your car at Midnight Motors, the city's garage. The game starts on a home screen, and your progress is saved automatically, so you can carry on where you left off. You can hear it all too: the engine, the tyres, the rain, the city at night, and a car radio with four stations. The car runs on fuel, which you buy at gas stations around the city. Every delivery is for a customer (friendly, impatient, funny, grumpy, unusual or famous) who expects it within a time limit, comes to the door to talk to you when you arrive, and pays you depending on how quick you were. How well you do builds your reputation, which unlocks better jobs. Everything is drawn with basic pygame shapes; there are no image files.
 
 ## Home screen and saving
 
 The game starts on a **home screen**. Behind the title, the city carries on at night: a camera glides slowly round the streets, past the traffic, the traffic lights and the garage, in whatever the weather is doing. There are three buttons:
 
-1. **Continue** loads your saved game and puts you back where you were: same money, deliveries, upgrades, job and spot in the city. It shows what's in the save, for example "$435 · 12 deliveries · 3 upgrades (saved today at 22:41)". If there's no saved game yet, it's greyed out and can't be chosen.
+1. **Continue** loads your saved game and puts you back where you were: same money, deliveries, upgrades, job and spot in the city. It shows what's in the save, for example "$435 · 12 deliveries · 3 upgrades · reputation 62", and when it was saved ("saved today at 22:41"). If there's no saved game yet, it's greyed out and can't be chosen.
 2. **New Game** starts again from the beginning: $0, no deliveries, and a car with no upgrades, at the starting spot. If you already have a saved game, it asks first ("Start a new game? Your saved game will be replaced"), with **No** picked to be safe.
 3. **Quit** closes the game.
 
@@ -17,8 +17,9 @@ Choose with W/S or the arrow keys and Enter, or with the mouse.
 **Saving is automatic.** The game saves after every delivery, after buying an upgrade, when you take, pick up or cancel a job, when you drive out of the garage, every minute while you drive, when you press Esc to go back to the home screen, and when you close the window. A small "Progress saved" note appears at the bottom of the screen. The save remembers:
 
 - your money, completed deliveries and all the money you've ever earned
+- your reputation, how your deliveries went (early, on time, late, failed), your best streak, and the customers you've delivered to before (so they remember you)
 - the upgrades you've bought at the garage
-- the job you're doing (and whether the package is already in the car), and the jobs on offer
+- the job you're doing (its kind and customer, whether the package is already in the car, and how long the customer has been waiting), and the jobs on offer
 - where your car is, how much fuel is in the tank, and how long you've played
 - whether the headlights are on, and the weather if you picked one with F
 
@@ -32,6 +33,7 @@ The save is a JSON file called `savegame.json` in the game's folder. It isn't pa
 - **Now and then something happens far off,** from the left or the right: a police siren, a car horn, a freight train, a motorbike going by, or the clock tower striking two. Only one at a time, never the same one twice in a row, and at least 20 seconds apart.
 - **Other cars** close by can be heard on the side they're on.
 - **Little sounds** for picking up a package, getting paid for a delivery, fitting an upgrade at the garage and moving round the menus. Inside the garage, the street sounds are muffled.
+- **Customers "talk"** in little cartoon-style blips while their words appear, in a low, middle or high voice depending on what they're like. A clock **ticks** in the last 10 seconds before a deadline, and a delivery ends with a till and bells (plus a sparkle of coins when you're early), a sad "wah-wah" when you're late, or the click and busy tone of a customer hanging up when it fails.
 
 **The car radio** has four stations, each with its own original music:
 
@@ -127,12 +129,61 @@ Everything together costs $1,400. Upgrades stay when you reset the car with R.
 
 ## Delivery jobs
 
-1. Three jobs are offered at a time (top right). Each has its own pickup shop, destination and reward. Longer trips pay more.
+1. Three jobs are offered at a time (top right). Each has its own pickup shop, destination, customer, pay and time limit. Longer trips pay more.
 2. Press 1, 2 or 3 to take a job. A **green** beam of light and a ring on the road show where to pick up the package.
-3. Drive into the green ring to collect it. An **orange** beam then shows where to deliver it.
-4. Drive into the orange ring to complete the delivery and get paid. Three new jobs appear.
+3. Drive into the green ring to collect it. The clock starts now: an **orange** beam shows where to deliver it, and the time left is shown under the compass and top right.
+4. Drive into the orange ring to deliver it. You pull up, the customer comes to the door, and you get paid. New jobs appear.
 
-The compass at the top of the screen points towards the marker (straight up means straight ahead), and the minimap in the bottom-left shows the whole city. Your money and completed deliveries are shown top right. Spend the money at the garage.
+The compass at the top of the screen points towards the marker (straight up means straight ahead), and the minimap in the bottom-left shows the whole city. Your money, deliveries and reputation are shown top right. Spend the money at the garage.
+
+## Customers, deadlines and reputation
+
+**Kinds of job.** Most jobs have a time limit, which starts when you pick the package up. How long you get depends on how far it is by road, how many corners there are on the way, the kind of job and the customer:
+
+| Kind | Pay | Time limit |
+|---|---|---|
+| RELAXED | 85% | None: take as long as you like |
+| (normal) | 100% | Comfortable if you drive steadily (9 to 36 seconds) |
+| URGENT | 160% | Tight (8 to 28 seconds): you'll have to hurry. Changes your reputation 1.5 times as much |
+| VIP | 220% | Tight (9 to 25 seconds), for famous customers, who tip well. Changes your reputation 1.5 times as much |
+
+Pizza and medicine are more often urgent; books and parcels are more often relaxed. Impatient customers give you less time, friendly ones more.
+
+**How it went.** When the clock is running, it turns orange in the last third, and a clock ticks in the last 10 seconds. You'll see "Hurry!", then "You're late!", then "Very late!" if things go wrong.
+
+| You deliver it... | Grade | Pay | Reputation |
+|---|---|---|---|
+| in 3/4 of the time limit or less | EARLY | full pay + 25% bonus | +4 |
+| within the time limit | ON TIME | full pay | +2 |
+| up to 1.5 times the time limit | LATE | 60% | -4 |
+| up to 2 times the time limit | VERY LATE | 30% | -8 |
+| not at all (the customer cancels at 2 times the time limit) | FAILED | nothing | -12 |
+| (a relaxed job, any time) | DELIVERED | full pay | +1 |
+
+Customers may tip you too: friendly ones tip well, impatient ones only when you're early, grumpy ones hardly ever, and famous ones a lot. Pressing **X** before the pickup cancels the job (-2 reputation). With the package already in the car, X abandons it, which counts as a failed delivery, so you have to press X twice.
+
+**The customers.** There are 22 customers, each with their own look (drawn with shapes, like everything else) and personality:
+
+- **Friendly** (Mrs. Okafor, Grandpa Walt, Nurse Priya, Benny): kind, patient, tip well.
+- **Impatient** (Mr. Grant, Tina from IT, Coach Barrett): give you less time and only tip when you're early.
+- **Funny** (Big Dave, Marco, Lulu): jokes, whatever happens.
+- **Grumpy** (Mr. Hollis, Agnes): hard to please, rarely smile.
+- **Unusual** (Professor Moth, Count Vladimir, Zed and his cat Captain Whiskers, Astro Steve in a space helmet, Madame Zora the fortune teller): very strange, each with lines of their own, and they give you odd gifts (a moth-shaped biscuit, a very old gold coin...).
+- **Famous** (DJ Nova, Mayor Whitfield, Chef Laurent, rock star Jett Blaze, author Ada Quill): only order VIP jobs.
+
+When you arrive, the game waits while the customer opens the door (or, when a delivery fails, phones you). Their face shows how they feel (delighted, happy, annoyed, angry), their words appear a letter at a time (press Enter or Space to see them all, then again to carry on), and a receipt shows the time, the pay, any bonus, cut or tip, and your new reputation, with a stamp saying how it went. There are over 150 lines and 39 ways to answer the door, picked so a line never comes round again until the others have been said. Customers remember you: if you delivered to them before, they say so, and they remember whether you were late.
+
+**Reputation** goes from 0 to 100, starting at 50, and is shown top right as stars (one star for every 20). It decides which jobs you're offered:
+
+| Reputation | Rank | What you get |
+|---|---|---|
+| 0+ | Unreliable | Only 2 jobs on offer, paying 80% |
+| 20+ | Rookie | 3 jobs, paying 90% |
+| 40+ | Reliable | URGENT jobs and unusual customers; full pay |
+| 60+ | Trusted | VIP jobs for famous customers; 110% pay |
+| 80+ | Legendary | 125% pay, and more VIP jobs |
+
+Top right also shows how many of your deliveries were early, on time, late and failed, your streak of good deliveries in a row, and what the next rank unlocks.
 
 ## Controls
 
@@ -143,7 +194,8 @@ The compass at the top of the screen points towards the marker (straight up mean
 | A, D / Left, Right arrows | Steer |
 | Space | Handbrake (for drifting) |
 | 1, 2, 3 | Choose a delivery job |
-| X | Cancel the current job |
+| X | Cancel the current job (with the package in the car: press twice to abandon it) |
+| Enter / Space | Show all of what a customer says, then carry on |
 | L | Headlights on/off |
 | F | Change the weather |
 | Q | Car radio on/off |
@@ -162,6 +214,7 @@ In the garage: W/S or Up/Down to choose an upgrade, Enter or Space to buy it, 1 
 The files:
 
 - `main.py`: the game itself (city layout, car physics, delivery jobs, on-screen info)
+- `customers.py`: the customers (how they look, what they say), deadlines, grades and pay, and your reputation
 - `renderer3d.py`: draws the 3D view, the lighting, wet-road reflections, puddles, skid marks and tire smoke
 - `weather.py`: the changing weather and the falling rain
 - `traffic.py`: the other cars, their drivers and the traffic lights
@@ -247,9 +300,13 @@ The code is in `garage.py`.
     "deliveries": 12,
     "total_earned": 1020,
     "play_time": 1834.5,
+    "reputation": {"value": 62, "stats": {"early": 5, "on_time": 4, "relaxed": 2, "late": 1, "very_late": 0,
+                                          "failed": 0, "cancelled": 1},
+                   "streak": 3, "best_streak": 6, "customers": {"Mrs. Okafor": {"visits": 2, "last": "early"}}},
     "upgrades": {"engine": 2, "accel": 0, "handling": 0, "brakes": 1},
     "spent_at_garage": 280,
-    "job": {"cargo": "Pizza", "pickup": "Luigi's Pizza", "dropoff": "Sunset Hotel", "reward": 45, "has_package": true},
+    "job": {"cargo": "Pizza", "pickup": "Luigi's Pizza", "dropoff": "Sunset Hotel", "reward": 70, "kind": "urgent",
+            "customer": "Coach Barrett", "time_limit": 14, "has_package": true, "clock": 6.5},
     "job_offers": [...],
     "car": {"x": 1030.0, "y": 1300.0, "angle": 90.0},
     "headlights": true,
@@ -259,7 +316,7 @@ The code is in `garage.py`.
   }
   ```
 
-  Jobs are saved by the names of their places, and looked up again when loading.
+  Jobs are saved by the names of their places and customer, and looked up again when loading (their pay and time limit are worked out again the same way). A save from before customers and deadlines still loads: you start on 50 reputation, and a job that was in progress carries on with no time limit.
 - **Saving safely:** the new save is written to a temporary file first, which then replaces the old one in one go. If the game crashed halfway through saving, the old save would still be there.
 - **Loading carefully:** `Game.load_save()` checks every value. Anything missing, broken or impossible (like negative money, an upgrade level above 3, a place that doesn't exist, or a car inside a building) gets the value a new game would have, so an edited or damaged save can't crash the game. The upgrades are applied to the car's physics again, exactly as if you'd just bought them.
 - **The home screen** (`home.py`) uses a second, separate copy of the city that never saves. A camera follows a loop of streets with rounded corners, and the renderer draws the city without a player's car. `App` in `main.py` switches between the home screen and the game.
@@ -290,3 +347,14 @@ The code is in `fuel.py`.
 - **Running out:** the car's physics has a `power` setting (in `Car.step`, the engine's push is multiplied by it). It's 1 normally, 0 when the tank is empty, and in the last litre it drops to 0.25 for a moment every so often (the engine coughing).
 - **The stations** are worked out from a city block and one side of it: the box in the lane next to the curb, the canopy reaching from the sidewalk out over the lane, the pillars, the pumps and the sign. They're drawn the same way as the garage (as an "extra" for the renderer). The canopy lights are added to the streetlights' list, so they light up cars underneath them too.
 - **Paying:** prices are rounded to the nearest dollar (at least $1), because money in the game is whole dollars.
+
+## How customers, deadlines and reputation work
+
+The code is in `customers.py`, and the job list and the clock are in `main.py`.
+
+- **The way by road:** the roads are a grid, so `road_route()` finds the shortest way from the pickup to the drop-off: to a crossroads at one end of the pickup's road, along one road and round one corner to a crossroads at one end of the drop-off's road, then to the drop-off. It tries each end of both roads and keeps the shortest, and counts the corners.
+- **Fair time limits:** a test drives every one of the 48 pickup-to-drop-off routes with the real car, using a computer driver that steers along the route and slows down for corners. Driving carefully (about 72 km/h on the straights, 26 km/h round corners), the time always came out as 0.6 s + distance / 278 + 0.4 s for each corner, to within 0.3 s. A person also has to turn round at the pickup, get past traffic and find the way, so the game takes a "typical player" to be a bit slower: `6 s + distance / 210 + 1 s for each corner`. The time limit is the 6 seconds plus the rest multiplied by the job's "slack" (1.25 for a normal job, 0.9 for urgent, 1.0 for VIP) and the customer's patience (0.85 impatient, 1.15 friendly, 0.9 famous). The test checks that careful driving is always on time for normal jobs, and fast driving always on time for urgent and VIP ones.
+- **The grade** is just the time taken divided by the time limit: 0.75 or less is early, up to 1 on time, up to 1.5 late, up to 2 very late. At 2 the customer gives up.
+- **What they say:** the lines are kept in lists for each personality and grade, with `{cargo}` filled in ("my pizza", "my flowers"). Unusual and famous customers also have lines of their own. The last 60 lines said are remembered, and a line isn't picked again while it's in that list (unless every line for that case has been said), so they don't repeat. Each customer's last grade is saved, so a returning customer can say "You again... you were late last time."
+- **The faces** are drawn with circles, lines and polygons: a head, hair (bald, short, long, a bun, curly, spiky, a bob, wild or slicked back), and one extra thing each (glasses, a cap, a top hat, a chef's hat, headphones, a space helmet, a vampire's collar, a cat on the shoulder...). The eyebrows, eyes and mouth change with their mood, and they blink.
+- **Voices:** each "syllable" is a buzzing tone (like vocal cords) passed through two resonant filters set to the two loudest pitches of a vowel ("ah", "oh", "ee"). Those pitches ("formants") are what make vowels sound different in real speech. There are three of each in a low, middle and high voice, and one plays every few letters while the words appear.

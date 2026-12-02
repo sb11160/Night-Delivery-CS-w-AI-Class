@@ -953,6 +953,14 @@ def main():
     save_loop("fuel_pump", fuel_pump_loop())
     save("fuel_done", fuel_done())
     save("tow", tow_truck())
+    print("Customers and deadlines:")
+    for name, pitch in VOICES:
+        for number, vowel in enumerate(("ah", "oh", "ee"), start=1):
+            save(f"voice_{name}{number}", voice_blip(pitch, vowel))
+    save("tick", clock_tick())
+    save("bonus", bonus_sparkle())
+    save("late", late_sound())
+    save("failed", hang_up())
 
 
 # ----------------------------------------------------------------------------
@@ -1006,6 +1014,73 @@ def tow_truck():
     toot = [a + b for a, b in zip(oscillator("square", 349, toot_length), oscillator("square", 440, toot_length))]
     mix_into(sound, lowpass(times(toot, envelope(toot_length, 0.01, 0.05)), 1500), int(1.9 * RATE), 0.6)
     return reverb(sound, 0.2, 0.8)
+
+
+# ----------------------------------------------------------------------------
+# Customers and deadlines
+# ----------------------------------------------------------------------------
+
+VOICES = [("low", 115), ("mid", 175), ("high", 265)]    # (name, pitch in Hz)
+# The two loudest pitches ("formants") of the mouth for each vowel sound.
+VOWELS = {"ah": (750, 1200), "oh": (480, 850), "ee": (330, 2200)}
+
+
+def voice_blip(pitch, vowel):
+    """One "syllable" of a customer talking, like the babble in cartoon games:
+    a buzzing voice (a saw wave, with the pitch falling a little) shaped by
+    the mouth (two resonators at the vowel's formants)."""
+    n = int(0.085 * RATE)
+    buzz = sweep([pitch * (1.06 - 0.12 * i / n) for i in range(n)], [(k, 1 / k) for k in range(1, 30)])
+    low, high = VOWELS[vowel]
+    sound = [a + 0.6 * b for a, b in zip(resonator(buzz, low, 4), resonator(buzz, high, 6))]
+    return times(sound, envelope(n, 0.01, 0.045))
+
+
+def clock_tick():
+    """A wooden "tock" for the last seconds of a deadline."""
+    rng = random.Random(21)
+    n = int(0.12 * RATE)
+    knock = times(noise(n, rng), decay(n, 0.004))
+    body = resonator(knock, 1650, 9)
+    return [b + 0.4 * s for b, s in zip(body, resonator(knock, 3300, 12))]
+
+
+def bonus_sparkle():
+    """An early delivery: coins and a quick sparkle of high bells."""
+    rng = random.Random(22)
+    sound = silence(1.1)
+    for i, midi in enumerate((91, 95, 98, 103, 107)):
+        mix_into(sound, bell_tone(note(midi), 0.5, 0.7), int(i * 0.045 * RATE), 0.55)
+    for _ in range(6):                                  # coins clinking
+        start = int(rng.uniform(0.0, 0.25) * RATE)
+        ping = times(oscillator("triangle", rng.uniform(3800, 5200), 900), decay(900, 0.012))
+        mix_into(sound, ping, start, rng.uniform(0.15, 0.3))
+    return reverb(sound, 0.25, 0.7)
+
+
+def late_sound():
+    """A late delivery: a slow, sad "wah-wah" of two falling notes."""
+    sound = silence(1.3)
+    for start, midi in ((0.0, 62), (0.38, 58)):
+        n = int(0.55 * RATE)
+        freq = note(midi)
+        tone = sweep([freq * (1 - 0.03 * i / n) for i in range(n)], [(1, 1.0), (2, 0.4), (3, 0.2)])
+        wah = lowpass(tone, [500 + 900 * math.sin(math.pi * i / n) for i in range(n)])
+        mix_into(sound, times(wah, envelope(n, 0.03, 0.25)), int(start * RATE), 0.8)
+    return reverb(sound, 0.15, 0.6)
+
+
+def hang_up():
+    """A failed delivery: the customer hangs up - a click, then the busy tone."""
+    rng = random.Random(23)
+    sound = silence(1.5)
+    length = int(0.025 * RATE)
+    mix_into(sound, times(bandpass(noise(length, rng), 400, 3000), decay(length, 0.005)), 0, 0.7)
+    beep = int(0.22 * RATE)
+    for k in range(3):
+        tone = [a + b for a, b in zip(oscillator("triangle", 480, beep), oscillator("triangle", 620, beep))]
+        mix_into(sound, times(lowpass(tone, 2500), envelope(beep, 0.005, 0.01)), int((0.2 + k * 0.44) * RATE), 0.5)
+    return sound
 
 
 if __name__ == "__main__":

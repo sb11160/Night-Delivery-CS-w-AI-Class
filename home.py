@@ -295,7 +295,9 @@ class HomeScreen:
 
         if option == "continue":
             if self.saved is not None:
-                info = f"{summary(self.saved)}   ({saved_when(self.saved)})"
+                info = summary(self.saved)
+                when = self.text("small", saved_when(self.saved), DIM_TEXT)       # (on the right, by the name)
+                screen.blit(when, when.get_rect(topright=(rect.right - 20, rect.top + 20)))
             elif self.save_file.problem:
                 info = self.save_file.problem
             else:

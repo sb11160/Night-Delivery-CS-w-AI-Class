@@ -179,3 +179,30 @@ Every prompt given to the AI (Claude Code) for this project, word for word and i
 27. play it
 
 28. start the game
+
+### Version 12: customers, deadlines and reputation
+
+29. Add a customer interaction, delivery deadline, and reputation system to Night Deliveries.
+
+    Each delivery should have a deadline or time limit. Customers should expect their packages within a certain amount of time, with different deliveries having different deadlines depending on distance and difficulty.
+
+    Introduce a reward system based on delivery performance:
+
+    * Early deliveries should earn bonus payments.
+    * On-time deliveries should receive the full payment.
+    * Late deliveries should receive reduced payments and negatively affect reputation.
+    * Extremely late or failed deliveries should result in larger reputation penalties.
+
+    Not every delivery needs to have a deadline. Include some relaxed deliveries without time limits and urgent deliveries that offer higher rewards.
+
+    Give delivery customers different personalities. Some should be friendly, impatient, unusual, or funny. When the player arrives at a destination, display a short interaction with the customer, including dialogue and delivery confirmation.
+
+    Introduce a reputation system that changes based on delivery performance. Higher reputation should unlock better-paying jobs and more interesting customers, while lower reputation could limit available opportunities.
+
+    Add variety to customer dialogue so interactions don’t feel repetitive. Display the player’s current reputation somewhere in the HUD or player menu.
+
+    Make sure reputation and delivery progress are saved alongside existing game progress.
+
+    Preserve all existing features and integrate this system into the current delivery mechanics. Use Python and Pygame, and test everything to ensure it works properly.
+
+30. run it

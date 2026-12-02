@@ -28,6 +28,10 @@ pile up on top of itself.
   * Rain (light and heavy), wind and the city's hum follow the weather.
   * Now and then something happens far off (a siren, a horn, a train, a
     motorbike, the clock striking two), one at a time, from the left or right.
+  * Customers "talk" in little blips while their words appear (a low,
+    middle or high voice), a clock ticks in the last 10 seconds before a
+    deadline, and a delivery ends with bells (plus a sparkle when you're
+    early), a sad "wah-wah" when you're late, or the customer hanging up.
   * The radio streams music from a file (pygame.mixer.music), so only one
     station plays at a time.
 
@@ -64,11 +68,13 @@ GEAR_RATIOS = (214, 135, 85, 54, 34)   # engine rpm for each km/h, in gears 1 to
 LOOPS = [f"engine_{rpm}" for rpm in ENGINE_RPMS] + [
     "road", "wet_road", "brakes", "skid", "other_car", "rain_light", "rain_heavy", "wind", "city"]
 # Channels for sounds that play once. Each plays one sound at a time.
-ONE_SHOTS = ["ambient", "thunder", "impact", "chime", "ui", "pump"]
+ONE_SHOTS = ["ambient", "thunder", "impact", "chime", "ui", "pump", "voice", "tick"]
 CHANNEL_COUNT = len(LOOPS) + len(ONE_SHOTS)
 FAR_OFF_SOUNDS = [("siren", 3), ("horn", 3), ("train", 2), ("motorbike", 3), ("clock", 1)]   # (name, how often)
+# Customers talk in little blips: a low, middle or high voice, three "syllables" each.
+VOICE_SOUNDS = [f"voice_{pitch}{n}" for pitch in ("low", "mid", "high") for n in (1, 2, 3)]
 OTHER_SOUNDS = ["thunder", "pickup", "delivered", "upgrade", "bump", "crash", "static", "click", "select",
-                "fuel_warning", "fuel_pump", "fuel_done", "tow"]
+                "fuel_warning", "fuel_pump", "fuel_done", "tow", "tick", "bonus", "late", "failed"] + VOICE_SOUNDS
 
 RADIO_LEVEL = 0.55           # the radio, compared to everything else
 TITLE_LEVEL = 0.4            # the music on the home screen
@@ -358,12 +364,15 @@ class Audio:
         fuel = game.fuel
         if game is not self.watched:       # a new game: start counting from now
             self.watched = game
-            self.counts = (game.deliveries, game.has_package, game.garage.upgrades_owned(), game.traffic.bumps,
-                           fuel.warnings, fuel.fills, fuel.tows)
+            self.counts = (game.reputation.results, game.has_package, game.garage.upgrades_owned(),
+                           game.traffic.bumps, fuel.warnings, fuel.fills, fuel.tows)
             self.last_speed = speed
             self.last_place = (car.x, car.y)
+            self.last_tick = None
+            self.chat, self.next_blip = None, 0
             return
-        deliveries, had_package, owned, bumps, warnings, fills, tows = self.counts
+        results, had_package, owned, bumps, warnings, fills, tows = self.counts
+        self.customer_sounds(game)
         # Fuel: a chime for each warning, the pump humming while fuel flows,
         # a clunk when it's done, and the tow truck.
         if fuel.warnings > warnings:
@@ -378,8 +387,18 @@ class Audio:
             self.play_once("chime", "fuel_done", 0.6)
         if fuel.tows > tows:
             self.play_once("impact", "tow", 0.6)
-        if game.deliveries > deliveries:
-            self.play_once("chime", "delivered", 0.7)
+        if game.reputation.results > results:
+            # A delivery finished: the till and bells (and a sparkle when early), a sad
+            # "wah-wah" when late, or the customer hanging up when it failed.
+            grade = game.reputation.last.grade
+            if grade == "failed":
+                self.play_once("chime", "failed", 0.55)
+            elif grade in ("late", "very_late"):
+                self.play_once("chime", "late", 0.6)
+            else:
+                self.play_once("chime", "delivered", 0.7)
+                if grade == "early":
+                    self.play_once("ui", "bonus", 0.45)
         elif game.has_package and not had_package:
             self.play_once("chime", "pickup", 0.6)
         if game.garage.upgrades_owned() > owned:
@@ -393,10 +412,33 @@ class Audio:
         if (game.traffic.bumps > bumps or hit_wall) and self.impact_timer <= 0:
             self.play_once("impact", "crash" if lost > 220 else "bump", min(1.0, 0.4 + lost / 400))
             self.impact_timer = 0.4
-        self.counts = (game.deliveries, game.has_package, game.garage.upgrades_owned(), game.traffic.bumps,
-                       fuel.warnings, fuel.fills, fuel.tows)
+        self.counts = (game.reputation.results, game.has_package, game.garage.upgrades_owned(),
+                       game.traffic.bumps, fuel.warnings, fuel.fills, fuel.tows)
         self.last_speed = speed
         self.last_place = (car.x, car.y)
+
+    def customer_sounds(self, game):
+        """A clock ticking in the last 10 seconds before a deadline (a little
+        louder each second), and the customer's voice while they talk: a blip
+        every few letters, in their own voice (low, middle or high)."""
+        left = game.time_left()
+        if left is not None and 0 < left <= 10:
+            second = math.ceil(left)
+            if second != self.last_tick:
+                self.last_tick = second
+                self.play_once("tick", "tick", 0.3 + 0.04 * (10 - second))
+        else:
+            self.last_tick = None
+        chat = game.chat
+        if chat is not self.chat:            # someone new is talking
+            self.chat, self.next_blip = chat, 0
+        if chat is not None and chat.talking:
+            letters = int(chat.letters)
+            if letters >= self.next_blip:
+                self.next_blip = letters + self.rng.randint(2, 4)
+                if chat.words[letters].isalpha():
+                    name = f"voice_{chat.voice}{self.rng.randint(1, 3)}"
+                    self.play_once("voice", name, self.rng.uniform(0.22, 0.3))
 
     def far_off_sounds(self, dt, weather):
         """Every so often, one sound far off in the city, from the left or
