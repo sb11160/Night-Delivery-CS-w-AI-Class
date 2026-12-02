@@ -177,3 +177,5 @@ Every prompt given to the AI (Claude Code) for this project, word for word and i
     Integrate this with the existing money, driving, and city systems. Preserve all existing features and make sure everything works correctly.
 
 27. play it
+
+28. start the game
