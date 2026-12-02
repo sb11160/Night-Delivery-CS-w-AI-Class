@@ -2,6 +2,8 @@
 
 A driving game made with Python and pygame, for my Computer Science with AI class (built by vibecoding).
 
+**Project page:** https://claude.ai/artifact/MDnsoUJFkj1Jp5ogrDmnog (screenshots, the 12 versions, and every prompt given to the AI). All the prompts are also in [PROMPTS.md](PROMPTS.md).
+
 You drive a car around a small city at 2 AM, seen from a camera behind the car like a modern driving game. The city has roads with lane lines and crosswalks, tall buildings with scattered lit windows, parks with trees, and orange streetlights lining every road. Outside the light from your headlights and the streetlights, everything is dark. The car handles like a real (if forgiving) car: it has weight and momentum, its tires can lose grip, and it drifts a little in sharp turns. The weather changes between clear nights, light rain and heavy rain, with wet, reflective roads and puddles. A few other cars drive around the city too, stopping at traffic lights. The money you earn from deliveries can be spent on upgrades for your car at Midnight Motors, the city's garage. The game starts on a home screen, and your progress is saved automatically, so you can carry on where you left off. You can hear it all too: the engine, the tyres, the rain, the city at night, and a car radio with four stations. The car runs on fuel, which you buy at gas stations around the city. Every delivery is for a customer (friendly, impatient, funny, grumpy, unusual or famous) who expects it within a time limit, comes to the door to talk to you when you arrive, and pays you depending on how quick you were. How well you do builds your reputation, which unlocks better jobs. Everything is drawn with basic pygame shapes; there are no image files.
 
 ## Home screen and saving

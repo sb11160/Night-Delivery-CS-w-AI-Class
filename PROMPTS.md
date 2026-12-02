@@ -206,3 +206,11 @@ Every prompt given to the AI (Claude Code) for this project, word for word and i
     Preserve all existing features and integrate this system into the current delivery mechanics. Use Python and Pygame, and test everything to ensure it works properly.
 
 30. run it
+
+## Handing it in
+
+31. 1. Ask Claude to make a shareable URL of your project hosted on claude's servers, or somewhere else shareable.
+    2. Share the URL and  the GitHub with me electronically over email, as well as all of the prompts that were fed to the AI.
+
+
+    lets do these, i will share the url, prompt, and github with my professor myself
