@@ -540,14 +540,7 @@ class Garage:
         """A name tag floating over the bay."""
         bay = self.spot.bay
         side, depth, _ = renderer.camera.to_camera(*bay.center)
-        text = renderer.labels.get("garage")
-        if text is None:
-            text = renderer.labels["garage"] = renderer.label_font.render(
-                "GARAGE: stop in the box", True, (10, 20, 30))
-        x, y = renderer.project(side, depth, 60)
-        box = text.get_rect(midbottom=(x, y)).inflate(12, 6)
-        pygame.draw.rect(screen, NEON, box, border_radius=4)
-        screen.blit(text, text.get_rect(center=box.center))
+        renderer.name_tag(screen, "GARAGE: stop in the box", (10, 20, 30), NEON, renderer.project(side, depth, 60))
 
     # ------------------------------------------------------------------
     # The garage menu

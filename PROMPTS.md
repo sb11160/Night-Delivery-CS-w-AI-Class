@@ -224,3 +224,5 @@ Every prompt given to the AI (Claude Code) for this project, word for word and i
 35. can u finish it now
 
 36. the sound is really bad on the browser and the quality is bad too, also after closing it i am just heraing a random static sound continuously
+
+37. there is still some static going on in the background. also can u try to improve the quality. it looks a little pixelated. otherwise it is good.

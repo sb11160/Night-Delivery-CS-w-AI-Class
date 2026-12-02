@@ -343,15 +343,19 @@ def road_loop(rng, seconds=4.0):
 
 
 def wet_road_loop(rng, seconds=4.0):
-    """Tyres on a wet road: a hiss of spraying water."""
+    """Tyres on a wet road: a soft hiss of spraying water, and little splashes
+    (each one rings briefly at its own pitch). It's kept quite dark: a bright,
+    even hiss sounds like static rather than water."""
     n = int(seconds * RATE)
-    hiss = circular(bandpass, noise(n, rng), 1400, 7000)
+    hiss = circular(lowpass, circular(bandpass, noise(n, rng), 700, 3200), 4500)
     swirl = wave_of(n, seconds, (3, 0.25), (7, 0.1))
     out = [h * s for h, s in zip(hiss, swirl)]
     for _ in range(int(seconds * 60)):              # little splashes
-        drop = times(noise(int(rng.uniform(0.004, 0.012) * RATE), rng), decay(300, 0.003))
-        mix_into(out, highpass(drop, 2000), rng.randrange(n), rng.uniform(0.2, 0.7), wrap=True)
-    return out
+        length = int(rng.uniform(0.01, 0.03) * RATE)
+        burst = times(noise(length, rng), decay(length, 0.002))
+        mix_into(out, resonator(burst, rng.uniform(700, 2400), rng.uniform(2, 4)), rng.randrange(n),
+                 rng.uniform(0.6, 1.6), wrap=True)
+    return circular(lowpass, out, 6000)
 
 
 def brake_loop(rng, seconds=1.5):
@@ -387,33 +391,37 @@ def other_car_loop(rng):
 # Rain, wind and the city at night
 # ----------------------------------------------------------------------------
 
-def raindrops(out, count, rng, loud=1.0):
-    """Lots of tiny, separate taps of raindrops, at random times."""
+def raindrops(out, count, rng, loud=1.0, pitch=(1300, 4200)):
+    """Lots of tiny, separate taps of raindrops, at random times. Each drop
+    is a tiny tap that rings for a moment at its own pitch, like rain on a
+    car roof or in a puddle. (Taps of plain noise, as they were at first,
+    add up to a crackle that sounds like radio static, not rain.)"""
     n = len(out)
     for _ in range(count):
-        length = int(rng.uniform(0.002, 0.009) * RATE)
-        drop = times(noise(length, rng), decay(length, rng.uniform(0.001, 0.003)))
-        mix_into(out, drop, rng.randrange(n), loud * rng.random() ** 2.5, wrap=True)
+        length = int(rng.uniform(0.008, 0.02) * RATE)
+        tap = times(noise(length, rng), decay(length, rng.uniform(0.0005, 0.0012)))
+        drop = resonator(tap, rng.uniform(*pitch), rng.uniform(4, 9))
+        mix_into(out, drop, rng.randrange(n), loud * 4 * rng.random() ** 2.5, wrap=True)
 
 
 def light_rain_loop(rng, seconds=4.0):
-    """Light rain: a soft hiss and the patter of separate drops."""
+    """Light rain: a soft, dark hiss and the patter of separate drops."""
     n = int(seconds * RATE)
-    out = scale(circular(bandpass, noise(n, rng), 900, 6000), 0.35)
-    raindrops(out, int(seconds * 140), rng)
-    return circular(highpass, out, 350)
+    out = scale(circular(lowpass, circular(bandpass, noise(n, rng), 500, 2600), 3500), 0.35)
+    raindrops(out, int(seconds * 120), rng)
+    return circular(lowpass, circular(highpass, out, 300), 5500)
 
 
 def heavy_rain_loop(rng, seconds=4.0):
     """Heavy rain: a thick roar of water with drops hammering down, and a
     low rumble of water running everywhere."""
     n = int(seconds * RATE)
-    roar = circular(bandpass, noise(n, rng), 250, 4500)
+    roar = circular(lowpass, circular(bandpass, noise(n, rng), 250, 2200), 3500)
     rumble = circular(lowpass, noise(n, rng), 110)
     swell = wave_of(n, seconds, (2, 0.12), (5, 0.06))
-    out = [(r * 1.4 + u * 1.8) * s for r, u, s in zip(roar, rumble, swell)]
-    raindrops(out, int(seconds * 700), rng, 1.3)
-    return out
+    out = [(r * 1.6 + u * 1.8) * s for r, u, s in zip(roar, rumble, swell)]
+    raindrops(out, int(seconds * 450), rng, 1.3, (900, 3600))
+    return circular(lowpass, out, 5500)
 
 
 def wind_loop(rng, seconds=8.0):

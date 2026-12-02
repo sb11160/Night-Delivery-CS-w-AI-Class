@@ -514,13 +514,7 @@ class FuelSystem:
     def draw_label(self, screen, station):
         rend = self.renderer
         side, depth, _ = rend.camera.to_camera(*station.bay.center)
-        text = rend.labels.get("gas")
-        if text is None:
-            text = rend.labels["gas"] = rend.label_font.render("GAS: stop in the box", True, (30, 20, 5))
-        x, y = rend.project(side, depth, 60)
-        box = text.get_rect(midbottom=(x, y)).inflate(12, 6)
-        pygame.draw.rect(screen, AMBER, box, border_radius=4)
-        screen.blit(text, text.get_rect(center=box.center))
+        rend.name_tag(screen, "GAS: stop in the box", (30, 20, 5), AMBER, rend.project(side, depth, 60))
 
     # ------------------------------------------------------------------
     # On screen: the fuel gauge, and the pump

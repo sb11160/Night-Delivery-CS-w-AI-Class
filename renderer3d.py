@@ -68,14 +68,17 @@ import pygame
 
 # The web version (made with pygbag) runs Python inside a web browser, about
 # four times slower than on a computer. There, to keep it smooth enough to
-# drive, the 3D view is drawn at half size and stretched to fill the screen
-# (the writing on top stays sharp), and the city is drawn less far into the
-# distance (the fog closes in sooner). Setting NIGHT_DELIVERIES_LITE=1 does
-# the same on a computer.
+# drive, the 3D view is drawn at three-quarter size (768 x 540) and smoothly
+# stretched to fill the screen (the writing on top, and the name tags over
+# places, are drawn at full size, so they stay sharp), and the city is drawn
+# less far into the distance (the fog closes in sooner). Setting
+# NIGHT_DELIVERIES_LITE=1 does the same on a computer.
 LITE = sys.platform == "emscripten" or bool(os.environ.get("NIGHT_DELIVERIES_LITE"))
 # The size the 3D view is drawn at, compared to the screen (1 = full size).
-# NIGHT_DELIVERIES_SCALE can set it, to try other sizes.
-RENDER_SCALE = float(os.environ.get("NIGHT_DELIVERIES_SCALE", 0.5 if LITE else 1))
+# NIGHT_DELIVERIES_SCALE can set it, to try other sizes. (Measured in a
+# browser: half size ran at 30 frames a second but looked pixelated; 3/4 runs
+# at about 24 and looks much smoother.)
+RENDER_SCALE = float(os.environ.get("NIGHT_DELIVERIES_SCALE", 0.75 if LITE else 1))
 # How a smaller view is stretched to fill the screen: "scale2x" (doubles the
 # size and smooths the edges without blurring: only for exactly half size),
 # "smooth" (softer) or "pixels" (blocky). NIGHT_DELIVERIES_STRETCH can set it.
@@ -331,13 +334,19 @@ def make_ground_layers(screen_w, screen_h, fog_scale=1.0, fog_color=FOG_COLOR):
     s = LIGHT_MAP_SCALE
     moonlight = pygame.Surface((screen_w // s, height // s))
     haze = pygame.Surface((screen_w, height))
+    hazy_rows = 1
     for row in range(height):
         depth = FOCAL * CAMERA_HEIGHT / (row + 0.5)
         f = fog_amount(depth * fog_scale)
-        haze.fill(shade(fog_color, f), (0, row, screen_w, 1))
+        color = shade(fog_color, f)
+        haze.fill(color, (0, row, screen_w, 1))
+        if color != (0, 0, 0):
+            hazy_rows = row + 1
         if row % s == 0:
             moonlight.fill(shade(AMBIENT_LIGHT, 1 - f), (0, row // s, screen_w // s, 1))
-    return moonlight, haze
+    # The haze is added to the road, and near the camera there's none at all,
+    # so only the rows that have some are kept (less to add up every frame).
+    return moonlight, haze.subsurface((0, 0, screen_w, hazy_rows)).copy()
 
 
 def make_vignette(screen_w, screen_h):
@@ -668,21 +677,30 @@ class Grid:
 
     position(thing) gives where a thing is. Very big things (always(thing)
     is True) are always included. near() keeps the things in their original
-    order, so they're drawn in the same order as before."""
+    order, so they're drawn in the same order as before. If things are added
+    to the list later (the garage adds the light from its doorway), the
+    squares are sorted out again."""
     SIZE = 400
 
     def __init__(self, things, position, always=lambda thing: False):
+        self.things, self.position, self.is_big = things, position, always
+        self.sort_out()
+
+    def sort_out(self):
         self.cells = {}
         self.always = []
-        for index, thing in enumerate(things):
-            if always(thing):
+        self.count = len(self.things)
+        for index, thing in enumerate(self.things):
+            if self.is_big(thing):
                 self.always.append((index, thing))
             else:
-                x, y = position(thing)
+                x, y = self.position(thing)
                 self.cells.setdefault((int(x // self.SIZE), int(y // self.SIZE)), []).append((index, thing))
 
     def near(self, x, y, reach):
-        """Everything within about `reach` of (x, y) (whole squares, so sometimes a little more)."""
+        """Everything within `reach` of (x, y), at least (whole squares, so sometimes a little more)."""
+        if len(self.things) != self.count:
+            self.sort_out()
         size = self.SIZE
         found = list(self.always)
         for i in range(int((x - reach) // size), int((x + reach) // size) + 1):
@@ -736,6 +754,7 @@ class Renderer:
         # near the camera are looked at, instead of everything in the city.
         self.ground_near = Grid(self.ground, lambda g: g[0].center, lambda g: max(g[0].size) > 1000)
         self.markings_near = Grid(self.markings, lambda m: (m[0], m[1]))
+        self.shop_lights_near = Grid(self.shop_lights, lambda light: (light[0], light[1]))
         self.lamps_near = Grid(self.lamps, lambda lamp: (lamp.x, lamp.y))
         self.trees_near = Grid(self.trees, lambda tree: (tree[0], tree[1]))
 
@@ -782,8 +801,12 @@ class Renderer:
         self.white_pool = make_glow(64, (90, 90, 100))
         self.beams = {}
         self.car_faces = build_car_model()
-        self.label_font = pygame.font.SysFont("consolas,couriernew,arial", max(9, round(15 * RENDER_SCALE)), bold=True)
+        self.label_font = pygame.font.SysFont("consolas,couriernew,arial", 15, bold=True)
         self.canvas = pygame.Surface((screen_w, screen_h))   # (see draw_on)
+        self.stretching = False      # True while drawing onto the canvas, to be stretched
+        self.late_tags = []          # name tags to draw after the stretch (see name_tag)
+        self.panels = []             # screen areas the HUD will cover with see-through panels (see draw_on)
+        self.panels_done = []        # ...the ones darkened already this frame
         self.labels = {}
         self.scaled_cache = {}
         self.big_images = 0
@@ -889,16 +912,35 @@ class Renderer:
         """Draw the 3D view onto the screen (the same as draw). In the web
         version the view is smaller than the screen: it's drawn at its own
         size, then stretched to fill the screen."""
+        panels, self.panels, self.panels_done = self.panels, [], []
         if self.canvas.get_size() == screen.get_size():
             self.draw(screen, *args, **kwargs)
-        else:
+            return
+        self.stretching, self.late_tags = True, []
+        try:
             self.draw(self.canvas, *args, **kwargs)
-            if STRETCH == "scale2x" and screen.get_size() == (self.w * 2, self.h * 2):
-                pygame.transform.scale2x(self.canvas, screen)
-            elif STRETCH == "pixels":
-                pygame.transform.scale(self.canvas, screen.get_size(), screen)
-            else:
-                pygame.transform.smoothscale(self.canvas, screen.get_size(), screen)
+        finally:
+            self.stretching = False
+        # The HUD's see-through panels darken what's behind them. Doing it here,
+        # on the smaller picture, means far fewer pixels (and looks the same).
+        s = self.w / screen.get_width()
+        for rect in panels:
+            left, top = round(rect.left * s), round(rect.top * s)
+            area = pygame.Rect(left, top, round(rect.right * s) - left, round(rect.bottom * s) - top)
+            self.canvas.fill((85, 85, 85), area, special_flags=pygame.BLEND_RGB_MULT)
+            self.panels_done.append(rect)
+        if STRETCH == "scale2x" and screen.get_size() == (self.w * 2, self.h * 2):
+            pygame.transform.scale2x(self.canvas, screen)
+        elif STRETCH == "pixels":
+            pygame.transform.scale(self.canvas, screen.get_size(), screen)
+        else:
+            pygame.transform.smoothscale(self.canvas, screen.get_size(), screen)
+        # The name tags, sharp, on top (dimmed where a panel covers them, as before).
+        k = screen.get_width() / self.w
+        for words, text_color, box_color, (x, y) in self.late_tags:
+            box = self.draw_tag(screen, self.label_font, words, text_color, box_color, (x * k, y * k))
+            for rect in panels:
+                screen.fill((85, 85, 85), box.clip(rect), special_flags=pygame.BLEND_RGB_MULT)
 
     def draw(self, screen, car, marker, time, lights, weather=None, rain=None, extras=()):
         """Draw the whole 3D view.
@@ -944,9 +986,9 @@ class Renderer:
             if all(d < NEAR for _, d, _ in corners) or self.off_to_one_side(corners):
                 continue
             items.append((dist + 30, self.draw_building, b))
-        for lamp in self.lamps_near.near(cam.x, cam.y, self.lamp_distance + 60):
+        for lamp in self.lamps_near.near(cam.x, cam.y, self.reach(self.lamp_distance, 160)):
             self.add_point_item(items, lamp.x, lamp.y, self.draw_lamp, lamp, self.lamp_distance)
-        for tree in self.trees_near.near(cam.x, cam.y, self.view_distance + 60):
+        for tree in self.trees_near.near(cam.x, cam.y, self.reach(self.view_distance, 160)):
             self.add_point_item(items, tree[0], tree[1], self.draw_tree, tree, self.view_distance)
         if marker:
             self.add_point_item(items, marker[0], marker[1], self.draw_beacon, marker, VIEW_DISTANCE)
@@ -999,6 +1041,12 @@ class Renderer:
         """How much a thing this far away has faded into the haze (0 to 1)."""
         return fog_amount(depth * self.fog_scale)
 
+    def reach(self, depth, extra):
+        """How far from the camera something can be and still be drawn, if things
+        up to `depth` ahead are drawn: off to the side of the view it can be
+        further away in a straight line (plus `extra` for its own size)."""
+        return depth * math.hypot(1, self.view_slope) + extra
+
     def add_point_item(self, items, x, y, draw_function, thing, max_distance):
         side, depth, _ = self.camera.to_camera(x, y)
         if NEAR * 2 < depth < max_distance and abs(side) < depth * self.view_slope + 120:
@@ -1037,14 +1085,14 @@ class Renderer:
         """Road, sidewalks, grass and markings, in their fully lit colors."""
         cam = self.camera
         screen.fill(self.road_color, (0, HORIZON_Y, self.w, self.h - HORIZON_Y))
-        for rect, color, outline, max_depth in self.ground_near.near(cam.x, cam.y, GROUND_DISTANCE + 260):
+        for rect, color, outline, max_depth in self.ground_near.near(cam.x, cam.y, self.reach(GROUND_DISTANCE, 260)):
             points = self.ground_points(rect, max_depth)
             if points:
                 pygame.draw.polygon(screen, color, points)
                 if outline:
                     pygame.draw.polygon(screen, outline, points, 2)
         slope = self.view_slope
-        for mx, my, radius, rect, color in self.markings_near.near(cam.x, cam.y, MARKING_DISTANCE + 100):
+        for mx, my, radius, rect, color in self.markings_near.near(cam.x, cam.y, self.reach(MARKING_DISTANCE, 120)):
             side, depth, _ = cam.to_camera(mx, my)
             if depth < -radius or depth > MARKING_DISTANCE or abs(side) > depth * slope + radius:
                 continue
@@ -1099,11 +1147,11 @@ class Renderer:
         time = self.time
 
         cam = self.camera
-        for lamp in self.lamps_near.near(cam.x, cam.y, GROUND_DISTANCE + POOL_RADIUS + 60):
+        for lamp in self.lamps_near.near(cam.x, cam.y, self.reach(GROUND_DISTANCE, POOL_RADIUS * 3)):
             b = lamp.brightness(time)
             if b > 0.5:
                 self.ground_glow(lm, self.lamp_glows[lamp.color]["pool"], lamp.px, lamp.py, POOL_RADIUS)
-        for x, y, color in self.shop_lights:
+        for x, y, color in self.shop_lights_near.near(cam.x, cam.y, self.reach(GROUND_DISTANCE, 200)):
             self.ground_glow(lm, self.colored_pool(color), x, y, 60)
         if marker:
             self.ground_glow(lm, self.colored_pool(marker[2]), marker[0], marker[1], 85)
@@ -1132,8 +1180,10 @@ class Renderer:
             lm.fill((k, k, k), special_flags=pygame.BLEND_RGB_MULT)
 
         # Light the road: stretch the light map to full size, multiply the road
-        # by it, then add the distance haze.
-        pygame.transform.smoothscale(lm, self.light_map_full.get_size(), self.light_map_full)
+        # by it, then add the distance haze. (In the web version it's stretched
+        # the quicker way, repeating pixels: light is soft, so it looks the same.)
+        stretch = pygame.transform.scale if LITE else pygame.transform.smoothscale
+        stretch(lm, self.light_map_full.get_size(), self.light_map_full)
         screen.blit(self.light_map_full, (0, HORIZON_Y), special_flags=pygame.BLEND_RGB_MULT)
         screen.blit(self.haze, (0, HORIZON_Y), special_flags=pygame.BLEND_RGB_ADD)
 
@@ -1283,7 +1333,7 @@ class Renderer:
 
         # The lights are soft glows, added on top: streetlights, the delivery
         # beacon and the car's own lights.
-        for lamp in self.lamps_near.near(cam.x, cam.y, REFLECTION_DISTANCE + 60):
+        for lamp in self.lamps_near.near(cam.x, cam.y, self.reach(REFLECTION_DISTANCE, 120)):
             side, depth, _ = cam.to_camera(lamp.hx, lamp.hy)
             if depth < 60 or depth > REFLECTION_DISTANCE or abs(side) > depth * slope + 40:
                 continue
@@ -1705,13 +1755,26 @@ class Renderer:
                         special_flags=pygame.BLEND_RGB_ADD)
         # Name tag floating above the marker.
         if depth < GROUND_DISTANCE:
-            text = self.labels.get(label)
-            if text is None:
-                text = self.labels[label] = self.label_font.render(label, True, (15, 15, 20))
-            anchor = self.project(side, depth, 70)
-            box = text.get_rect(midbottom=(anchor[0], anchor[1])).inflate(12, 6)
-            pygame.draw.rect(screen, color, box, border_radius=4)
-            screen.blit(text, text.get_rect(center=box.center))
+            self.name_tag(screen, label, (15, 15, 20), color, self.project(side, depth, 70))
+
+    def name_tag(self, screen, words, text_color, box_color, anchor):
+        """A name tag floating in the city: over a delivery marker, the garage
+        or a gas station. anchor is where its bottom middle goes. When the
+        view is drawn smaller and stretched (the web version), the tags are
+        kept and drawn after the stretch, at full size, so the writing stays sharp."""
+        if self.stretching:
+            self.late_tags.append((words, text_color, box_color, anchor))
+        else:
+            self.draw_tag(screen, self.label_font, words, text_color, box_color, anchor)
+
+    def draw_tag(self, screen, font, words, text_color, box_color, anchor):
+        text = self.labels.get((words, text_color, font))
+        if text is None:
+            text = self.labels[words, text_color, font] = font.render(words, True, text_color)
+        box = text.get_rect(midbottom=(anchor[0], anchor[1])).inflate(12, 6)
+        pygame.draw.rect(screen, box_color, box, border_radius=4)
+        screen.blit(text, text.get_rect(center=box.center))
+        return box
 
     def light_on_car(self, car):
         """How much light falls on the car: moonlight plus nearby streetlights."""

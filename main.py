@@ -1196,13 +1196,19 @@ class Game:
 
     def draw_street(self, screen):
         """The normal view while driving: the 3D city..."""
+        # (The two big panels are made ready first. In the web version the
+        # renderer darkens the places they go on its smaller picture, before
+        # stretching it: the same look, but far fewer pixels to darken.)
+        self.prepare_help()
+        self.prepare_mission_panel()
+        self.renderer.panels = [self.help_rect, self.panel_rect]
         self.draw_view(screen)
         # ...then the flat information on top of it.
         self.draw_compass(screen)
         self.draw_hud(screen)
         self.draw_weather(screen)
         self.draw_minimap(screen)
-        self.draw_mission_panel(screen)
+        self.draw_panel(screen, self.panel_layer, self.panel_rect)     # (the money and jobs panel)
         self.draw_message(screen)
         self.draw_saved_note(screen)
 
@@ -1250,14 +1256,23 @@ class Game:
         self.renderer.draw_on(screen, self.car, marker, self.time, self.car_lights(),
                               self.weather, self.rain, (self.traffic, self.garage, self.fuel))
 
-    def draw_hud(self, screen):
-        # The title and the controls (the same every frame, so made once).
+    def prepare_help(self):
+        """The title and the controls (the same every frame, so made once)."""
         if getattr(self, "help_key", None) != self.show_help:
             self.help_key = self.show_help
             self.help_layer = self.make_help_layer()
-        layer = self.help_layer
-        darken(screen, pygame.Rect(16, 16, layer.get_width(), layer.get_height()))
-        screen.blit(layer, (16, 16))
+            self.help_rect = pygame.Rect(16, 16, self.help_layer.get_width(), self.help_layer.get_height())
+
+    def draw_panel(self, screen, layer, rect):
+        """A panel's see-through dark background (unless the renderer has
+        already darkened it), then its writing."""
+        if rect not in self.renderer.panels_done:
+            darken(screen, rect)
+        screen.blit(layer, rect)
+
+    def draw_hud(self, screen):
+        self.prepare_help()
+        self.draw_panel(screen, self.help_layer, self.help_rect)
 
         # Speedometer and fuel gauge in the bottom-right corner.
         kmh = abs(self.car.speed) / 4
@@ -1684,10 +1699,13 @@ class Game:
         return f"{clock(left)} left", color
 
     def draw_mission_panel(self, screen):
-        """Money, reputation, and either the job list or the current job, top right.
+        """Money, reputation, and either the job list or the current job, top right."""
+        self.prepare_mission_panel()
+        self.draw_panel(screen, self.panel_layer, self.panel_rect)
 
-        Each row is made of pieces, put side by side: (words, font, color),
-        or "stars" for the reputation stars."""
+    def prepare_mission_panel(self):
+        """Work out the panel's rows. Each row is made of pieces, put side by
+        side: (words, font, color), or "stars" for the reputation stars."""
         upgrades = self.garage.upgrades_owned()
         rep = self.reputation
         rank = rep.rank()
@@ -1749,8 +1767,6 @@ class Game:
         layer = self.panel_layer
         left = SCREEN_W - layer.get_width() - 16
         self.panel_rect = pygame.Rect(left, 16, layer.get_width(), layer.get_height())
-        darken(screen, self.panel_rect)
-        screen.blit(layer, self.panel_rect)
 
     def make_panel_layer(self, rows):
         """The panel's rows as one picture: each row's pieces side by side."""
@@ -1960,10 +1976,16 @@ async def main():
     browser (the web version, made with pygbag): at the end of every frame,
     `await asyncio.sleep(0)` hands control back to the browser so it can show
     the frame. On a computer it makes no difference."""
-    # Sound settings. On a computer, a small buffer so sounds play promptly.
-    # In a browser the sound is mixed between frames, which take longer, so it
-    # needs a much bigger buffer (about a fifth of a second) or it crackles.
-    pygame.mixer.pre_init(22050, -16, 2, 8192 if IN_BROWSER else 512)
+    # Sound settings. On a computer: the sounds' own rate (22,050 samples a
+    # second) and a small buffer, so sounds play promptly. In a browser: the
+    # rate browsers play at (48,000: the web version's sounds are made at that
+    # rate, so nothing has to be converted while playing, which added a hiss),
+    # and a much bigger buffer (about a fifth of a second), because the sound
+    # is mixed between frames, which take longer: a small buffer crackles.
+    if IN_BROWSER:
+        pygame.mixer.pre_init(48000, -16, 2, 8192)
+    else:
+        pygame.mixer.pre_init(22050, -16, 2, 512)
     pygame.init()
     screen = pygame.display.set_mode((SCREEN_W, SCREEN_H))
     pygame.display.set_caption("Night Deliveries")

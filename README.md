@@ -137,14 +137,14 @@ Or play the web version in a browser, with nothing to install: https://sb11160.g
 
 The web version runs the very same Python code, inside the browser. It's made with **pygbag**, which runs Python itself in the browser (Python compiled to WebAssembly) together with a web version of pygame. Running there, Python is about four times slower than on a computer, so a few things are different (`LITE` in `renderer3d.py`):
 
-- The 3D view is drawn at half size (512 x 360) and doubled with **scale2x**, which smooths diagonal edges without blurring them. The writing on top (the HUD, the menus, the customers) is still drawn at full size, so it stays sharp.
+- The 3D view is drawn at three-quarter size (768 x 540) and smoothly stretched to fill the screen. The writing on top (the HUD, the menus, the customers) and the name tags over places ("GAS: stop in the box", "DELIVER: ...") are drawn at full size afterwards, so they stay sharp.
 - The city is drawn less far into the distance (the fog closes in sooner), and there are fewer raindrops.
 - A slow frame is allowed to count for up to 1/15 of a second (instead of 1/20), so the game doesn't go into slow motion.
-- **Sound:** the sounds are OGG files instead of WAV, because browsers can't play the WAVs (they're also a tenth of the size). The browser mixes the sound between frames, so it uses a much bigger sound buffer (8,192 samples, about a fifth of a second, instead of 512): with the small one the sound ran out between frames and crackled. The game stops whenever the page isn't on screen, but its rain and engine sounds would carry on over and over. So the game counts its frames, and a small JavaScript "watchdog" pauses the sound whenever the count stops going up for more than about half a second, and starts it again when the game does. Quit stops the sound completely.
+- **Sound:** the sounds are OGG files instead of WAV, because browsers can't play the WAVs (they're also a quarter of the size). Browsers play sound at 48,000 samples a second, but the game's sounds are made at 22,050. At first the browser converted them while playing, and the quick way it does that adds a faint hiss of high, false pitches, which sounded like static (measured in the browser: energy at 11 to 16 kHz, where the sounds have none). Now `tools/build_web.py` converts every sound to 48,000 in advance with a Fourier transform (which adds nothing), so nothing is converted while playing. A sound whose peaks would go past the loudest a file can hold after that is turned down a touch (the light rain by 1.6 dB) instead of being clipped, which would crackle. The browser mixes the sound between frames, so it uses a much bigger sound buffer (8,192 samples, about a fifth of a second, instead of 512): with the small one the sound ran out between frames and crackled. The game stops whenever the page isn't on screen, but its rain and engine sounds would carry on over and over. So the game counts its frames, and a small JavaScript "watchdog" pauses the sound whenever the count stops going up for more than about half a second, and starts it again when the game does. Quit stops the sound completely.
 - Your progress is saved in the browser's own storage (`localStorage`) instead of `savegame.json`.
 - The game loop in `main.py` is `async`: at the end of every frame it hands control back to the browser so the frame can be shown. On a computer that makes no difference.
 
-**Making it fast enough.** Measured in the browser, the first try ran at about 7 frames a second. Timing every part of a frame showed where the time went, and these changes (which help on a computer too) brought it to about 25:
+**Making it fast enough.** Measured in the browser, the first try ran at about 7 frames a second. Timing every part of a frame showed where the time went, and these changes (most of which help on a computer too) brought it to about 25:
 
 | Change | Frames a second |
 |---|---|
@@ -152,6 +152,9 @@ The web version runs the very same Python code, inside the browser. It's made wi
 | 3D view at half size, nearer fog | 17 |
 | Panels behind the writing made by darkening the screen, instead of blending a see-through picture every frame; scale2x instead of smooth stretching | 23 |
 | Each panel's writing drawn once and reused until it changes; the renderer only looks at things in the squares of the map near the camera (`Grid` in `renderer3d.py`) instead of all 1,700 road markings every frame | 25 |
+| 3D view at three-quarter size with smooth stretching (much less pixelated); the panels' backgrounds darkened on the smaller picture before it's stretched; the light map stretched the quick way | 24 |
+
+The pictures stay exactly the same as before these speed-ups: a test draws 40 random views of the city with the old renderer and the new one, and they match pixel for pixel. (All figures were measured at the same spot in the city.)
 
 To build it: `pip install pygbag soundfile`, then `python tools/build_web.py`. That copies the code into `build/night-deliveries/`, converts the sounds, and runs pygbag, which puts the web page (`index.html` and the game packed in a file) in `build/night-deliveries/build/web/`. Those files are on the `gh-pages` branch of this repository, which GitHub Pages turns into the website.
 
@@ -356,6 +359,7 @@ The code is in `garage.py`.
 
 - **Tones** are waves that repeat. A sine wave is a pure tone; adding its "harmonics" (waves 2, 3, 4... times as fast) gives a richer one, like a saw or square wave.
 - **Noise** is random numbers. A **filter** shapes it: keeping only the low part makes a rumble (road, thunder, the city), keeping the high part makes a hiss (rain, spraying water), and a "resonant" filter makes it whistle at one pitch (wind, a screeching tyre).
+- **Rain** is a soft, fairly dark hiss plus hundreds of separate drops. Each drop is a tiny tap that rings for a moment at its own pitch (like rain on a car roof). At first each drop was a burst of plain noise, and hundreds of those a second, with a bright hiss, sounded like radio static rather than rain; the new rain has far less energy at high pitches (about 8 dB less from 4 to 8 kHz, and 16 dB less above that).
 - **Envelopes** shape the volume over time (a quick start, a slow fade), and **reverb** adds lots of quiet, delayed copies, like echoes off buildings, which makes far-away sounds sound far away.
 - **The engine:** a four-cylinder engine fires twice every turn, so at 900 rpm it makes 30 thumps a second and at 6,500 rpm about 217: that's its pitch. Each firing is slightly stronger or weaker than the last (real engines are never perfectly even), plus the roar of the exhaust. Seven of these are made, at different engine speeds.
 - **Loops** (the engine, rain, wind...) are made so their end joins seamlessly onto their start, so they can repeat for ever without a click.
