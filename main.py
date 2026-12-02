@@ -1922,17 +1922,37 @@ def run_javascript(code):
         pass
 
 
-# In a browser, the game stops when its tab is hidden, but the sound would
-# carry on playing (the rain and engine, over and over). So the sound is
-# paused while the tab is hidden, and comes back when it's shown again.
+# In a browser, the game stops whenever the page isn't on screen (its tab is
+# hidden, or the window is), but the sound would carry on playing the rain
+# and engine over and over. So the game counts its frames (in
+# window.nightDeliveriesFrames), and this watchdog pauses the sound whenever
+# the count stops going up for a moment, and starts it again when it moves.
 PAUSE_SOUND_WHEN_HIDDEN = """
 window.nightDeliveriesPausesSound = true;
-document.addEventListener("visibilitychange", function () {
-    var sound = window.Module && Module.SDL2 && Module.SDL2.audioContext;
-    if (sound) { if (document.hidden) sound.suspend(); else sound.resume(); }
-});
+(function () {
+    var seen = -1, changed = Date.now();
+    setInterval(function () {
+        var sound = window.Module && Module.SDL2 && Module.SDL2.audioContext;
+        if (!sound || window.nightDeliveriesQuit) return;
+        if (window.nightDeliveriesFrames !== seen) { seen = window.nightDeliveriesFrames; changed = Date.now(); }
+        var stopped = document.hidden || Date.now() - changed > 600;
+        if (stopped && sound.state === "running") sound.suspend();
+        else if (!stopped && sound.state === "suspended") sound.resume();
+    }, 200);
+})();
 """
-STOP_SOUND = "var s = window.Module && Module.SDL2 && Module.SDL2.audioContext; if (s) s.suspend();"
+STOP_SOUND = """window.nightDeliveriesQuit = true;
+var s = window.Module && Module.SDL2 && Module.SDL2.audioContext; if (s) s.suspend();"""
+
+
+def count_frame(frames):
+    """Web version: tell the sound watchdog the game is still running (every 4th frame is enough)."""
+    if frames % 4 == 0:
+        try:
+            import platform
+            platform.window.nightDeliveriesFrames = frames
+        except Exception:
+            pass
 
 
 async def main():
@@ -1952,6 +1972,7 @@ async def main():
     if IN_BROWSER:
         run_javascript(PAUSE_SOUND_WHEN_HIDDEN)
 
+    frames = 0
     while app.running:
         # Time since the last frame, in seconds (capped so a hiccup can't
         # make the car jump through a wall).
@@ -1961,6 +1982,9 @@ async def main():
         app.update(dt, pygame.key.get_pressed())
         app.draw()
         pygame.display.flip()
+        if IN_BROWSER:
+            frames += 1
+            count_frame(frames)
         await asyncio.sleep(0)
 
     if IN_BROWSER:
