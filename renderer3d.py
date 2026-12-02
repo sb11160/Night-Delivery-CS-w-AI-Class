@@ -59,10 +59,21 @@ far to near (add_items). An extra only needs the parts it uses.
 """
 
 import math
+import os
 import random
+import sys
 from collections import deque, namedtuple
 
 import pygame
+
+# The web version (made with pygbag) runs Python inside a web browser, about
+# four times slower than on a computer. There, to keep it smooth enough to
+# drive, the 3D view is drawn at half size and stretched to fill the screen
+# (the writing on top stays sharp), and the city is drawn less far into the
+# distance (the fog closes in sooner). Setting NIGHT_DELIVERIES_LITE=1 does
+# the same on a computer.
+LITE = sys.platform == "emscripten" or bool(os.environ.get("NIGHT_DELIVERIES_LITE"))
+RENDER_SCALE = 0.5 if LITE else 1
 
 # ----------------------------------------------------------------------------
 # Camera settings
@@ -83,6 +94,10 @@ LAMP_DISTANCE = 1300      # streetlights further than this aren't drawn
 LAMP_HAZE_DISTANCE = 800  # the soft haze around a streetlight is only drawn closer than this
 REFLECTION_DISTANCE = 900
 LIGHT_MAP_SCALE = 2       # the light map is drawn at half size (light is soft anyway)
+if LITE:
+    FOCAL, HORIZON_Y = FOCAL // 2, HORIZON_Y // 2      # (the view is drawn at half size)
+    VIEW_DISTANCE, GROUND_DISTANCE, MARKING_DISTANCE = 1250, 950, 550
+    WINDOW_DISTANCE, LAMP_DISTANCE, LAMP_HAZE_DISTANCE, REFLECTION_DISTANCE = 700, 850, 450, 450
 
 # ----------------------------------------------------------------------------
 # Lights
@@ -109,7 +124,7 @@ BODY_PIVOT_HEIGHT = 8     # the car's body tilts around this height
 # ----------------------------------------------------------------------------
 # The weather when none is given: a clear, dry night.
 DRY_NIGHT = namedtuple("WeatherState", "rain clouds wetness puddles")(0.0, 0.1, 0.0, 0.0)
-WINDOW_REFLECT_DISTANCE = 650   # lit windows further than this don't show in the wet road
+WINDOW_REFLECT_DISTANCE = 350 if LITE else 650   # lit windows further than this don't show in the wet road
 # Rain makes distant things fade sooner: the fog acts as if they were this
 # many times further away. The road's haze is made ready at these levels.
 FOG_LEVELS = (1.0, 1.45, 1.9, 2.35)
@@ -724,7 +739,8 @@ class Renderer:
         self.white_pool = make_glow(64, (90, 90, 100))
         self.beams = {}
         self.car_faces = build_car_model()
-        self.label_font = pygame.font.SysFont("consolas,couriernew,arial", 15, bold=True)
+        self.label_font = pygame.font.SysFont("consolas,couriernew,arial", 15 if RENDER_SCALE == 1 else 9, bold=True)
+        self.canvas = pygame.Surface((screen_w, screen_h))   # (see draw_on)
         self.labels = {}
         self.scaled_cache = {}
         self.big_images = 0
@@ -825,6 +841,16 @@ class Renderer:
     # ------------------------------------------------------------------
     # Drawing a frame
     # ------------------------------------------------------------------
+
+    def draw_on(self, screen, *args, **kwargs):
+        """Draw the 3D view onto the screen (the same as draw). In the web
+        version the view is smaller than the screen: it's drawn at its own
+        size, then stretched to fill the screen."""
+        if self.canvas.get_size() == screen.get_size():
+            self.draw(screen, *args, **kwargs)
+        else:
+            self.draw(self.canvas, *args, **kwargs)
+            pygame.transform.scale(self.canvas, screen.get_size(), screen)
 
     def draw(self, screen, car, marker, time, lights, weather=None, rain=None, extras=()):
         """Draw the whole 3D view.

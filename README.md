@@ -2,6 +2,8 @@
 
 A driving game made with Python and pygame, for my Computer Science with AI class (built by vibecoding).
 
+**Play it in your browser:** https://sb11160.github.io/Night-Delivery-CS-w-AI-Class/ (click the page once to start).
+
 **Project page:** https://claude.ai/artifact/MDnsoUJFkj1Jp5ogrDmnog (screenshots, the 12 versions, and every prompt given to the AI). All the prompts are also in [PROMPTS.md](PROMPTS.md).
 
 You drive a car around a small city at 2 AM, seen from a camera behind the car like a modern driving game. The city has roads with lane lines and crosswalks, tall buildings with scattered lit windows, parks with trees, and orange streetlights lining every road. Outside the light from your headlights and the streetlights, everything is dark. The car handles like a real (if forgiving) car: it has weight and momentum, its tires can lose grip, and it drifts a little in sharp turns. The weather changes between clear nights, light rain and heavy rain, with wet, reflective roads and puddles. A few other cars drive around the city too, stopping at traffic lights. The money you earn from deliveries can be spent on upgrades for your car at Midnight Motors, the city's garage. The game starts on a home screen, and your progress is saved automatically, so you can carry on where you left off. You can hear it all too: the engine, the tyres, the rain, the city at night, and a car radio with four stations. The car runs on fuel, which you buy at gas stations around the city. Every delivery is for a customer (friendly, impatient, funny, grumpy, unusual or famous) who expects it within a time limit, comes to the door to talk to you when you arrive, and pays you depending on how quick you were. How well you do builds your reputation, which unlocks better jobs. Everything is drawn with basic pygame shapes; there are no image files.
@@ -129,6 +131,21 @@ Everything together costs $1,400. Upgrades stay when you reset the car with R.
    python main.py
    ```
 
+Or play the web version in a browser, with nothing to install: https://sb11160.github.io/Night-Delivery-CS-w-AI-Class/
+
+## The web version
+
+The web version runs the very same Python code, inside the browser. It's made with **pygbag**, which runs Python itself in the browser (Python compiled to WebAssembly) together with a web version of pygame. Running there, Python is about four times slower than on a computer, so a few things are different (`LITE` in `renderer3d.py`):
+
+- The 3D view is drawn at half size (512 x 360) and stretched to fill the screen. The writing on top (the HUD, the menus, the customers) is still drawn at full size, so it stays sharp.
+- The city is drawn less far into the distance (the fog closes in sooner), and there are fewer raindrops.
+- A slow frame is allowed to count for up to 1/15 of a second (instead of 1/20), so the game doesn't go into slow motion.
+- The sounds are OGG files instead of WAV, because browsers can't play the WAVs (they're also a tenth of the size).
+- Your progress is saved in the browser's own storage (`localStorage`) instead of `savegame.json`.
+- The game loop in `main.py` is `async`: at the end of every frame it hands control back to the browser so the frame can be shown. On a computer that makes no difference.
+
+To build it: `pip install pygbag soundfile`, then `python tools/build_web.py`. That copies the code into `build/night-deliveries/`, converts the sounds, and runs pygbag, which puts the web page (`index.html` and the game packed in a file) in `build/night-deliveries/build/web/`. Those files are on the `gh-pages` branch of this repository, which GitHub Pages turns into the website.
+
 ## Delivery jobs
 
 1. Three jobs are offered at a time (top right). Each has its own pickup shop, destination, customer, pay and time limit. Longer trips pay more.
@@ -227,6 +244,7 @@ The files:
 - `audio.py`: everything you hear, and the car radio
 - `fuel.py`: the fuel tank, the gas stations (and their pumps) and the tow truck
 - `tools/make_sounds.py`: makes all the sounds and music in `sounds/` (only needed to change them)
+- `tools/build_web.py`: builds the web version (see "The web version")
 
 The game logic still works on a flat 2D map, as if looking down from above. The renderer turns that map into a 3D view with **perspective projection**. A camera floats behind the car, and every point is placed on screen with:
 

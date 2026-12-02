@@ -20,14 +20,31 @@ dictionary and back again. This file only reads and writes it.
 The game saves by itself: after every delivery (and failed delivery), after
 buying an upgrade, when you take, pick up or cancel a job, when you go back
 to the home screen or close the window, and every minute while you drive.
+
+In the web version (playing in a browser), there's no folder to save in, so
+the same JSON is kept in the browser's own storage ("localStorage") instead.
 """
 
 import datetime
 import json
 import os
+import sys
 
 SAVE_VERSION = 1
 DEFAULT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "savegame.json")
+IN_BROWSER = sys.platform == "emscripten"      # the web version (pygbag runs Python in the browser)
+BROWSER_KEY = "night-deliveries-save"
+
+
+def browser_storage():
+    """The browser's localStorage in the web version (None anywhere else)."""
+    if not IN_BROWSER:
+        return None
+    try:
+        import platform
+        return platform.window.localStorage
+    except Exception:
+        return None
 
 
 class SaveFile:
@@ -36,14 +53,24 @@ class SaveFile:
     def __init__(self, path=DEFAULT_PATH):
         self.path = path
         self.problem = None      # why the last load failed, if the file exists but couldn't be read
+        self.storage = browser_storage() if path == DEFAULT_PATH else None
+
+    def read_text(self):
+        """The save's JSON text (raises FileNotFoundError if there's no save)."""
+        if self.storage is not None:
+            text = self.storage.getItem(BROWSER_KEY)
+            if text is None or str(text) in ("", "null", "undefined"):
+                raise FileNotFoundError(BROWSER_KEY)
+            return str(text)
+        with open(self.path, encoding="utf-8") as file:
+            return file.read()
 
     def load(self):
         """The saved progress as a dictionary, or None if there is no save
         (or it couldn't be read: then `problem` says why)."""
         self.problem = None
         try:
-            with open(self.path, encoding="utf-8") as file:
-                data = json.load(file)
+            data = json.loads(self.read_text())
         except FileNotFoundError:
             return None
         except (OSError, ValueError):
@@ -61,6 +88,9 @@ class SaveFile:
         (Raises OSError if the file can't be written.)"""
         data = dict(data, version=SAVE_VERSION,
                     saved_at=datetime.datetime.now().isoformat(timespec="seconds"))
+        if self.storage is not None:
+            self.storage.setItem(BROWSER_KEY, json.dumps(data))
+            return data
         temporary = self.path + ".tmp"
         with open(temporary, "w", encoding="utf-8") as file:
             json.dump(data, file, indent=2)
@@ -68,7 +98,9 @@ class SaveFile:
         return data
 
     def delete(self):
-        if os.path.exists(self.path):
+        if self.storage is not None:
+            self.storage.removeItem(BROWSER_KEY)
+        elif os.path.exists(self.path):
             os.remove(self.path)
 
 

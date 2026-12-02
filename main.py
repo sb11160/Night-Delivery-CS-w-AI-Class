@@ -28,6 +28,7 @@ the renderer turns that map into the 3D view.
 Run it with:  python main.py
 """
 
+import asyncio
 import math
 import random
 from collections import namedtuple
@@ -40,7 +41,7 @@ from customers import (CUSTOMER_BY_NAME, GIVE_UP, GRADES, KINDS, LATE, PERSONALI
 from fuel import AMBER as FUEL_COLOR, LOW, TANK as FUEL_TANK, FuelSystem, GasStation, draw_pump_icon
 from garage import UPGRADES, Garage, GarageSpot, apply_upgrades
 from home import CityBackdrop, HomeScreen
-from renderer3d import CarLights, Renderer, make_glow
+from renderer3d import LITE, RENDER_SCALE, CarLights, Renderer, make_glow
 from savegame import SaveFile, summary
 from traffic import Traffic
 from weather import RainEffects, Weather
@@ -50,6 +51,12 @@ from weather import RainEffects, Weather
 # ----------------------------------------------------------------------------
 SCREEN_W, SCREEN_H = 1024, 720
 FPS = 60
+# The size the 3D view is drawn at: the whole screen, or half of it in the
+# web version, where it's then stretched to fill the screen (see renderer3d.py).
+VIEW_W, VIEW_H = int(SCREEN_W * RENDER_SCALE), int(SCREEN_H * RENDER_SCALE)
+# The longest a frame is allowed to count as. In the web version frames take
+# longer, so this is longer too, or the whole game would run in slow motion.
+MAX_FRAME_TIME = 1 / 15 if LITE else 0.05
 
 # The city is a grid: roads run across and down, and the squares between
 # them ("blocks") are filled with buildings or parks.
@@ -948,13 +955,13 @@ class Game:
         self.building_rects = [rect for rect, _, _ in city.buildings]
         # Start on a road, in the right-hand lane, facing right.
         self.car = Car(START[0], START[1], 0)
-        self.renderer = Renderer(city, SCREEN_W, SCREEN_H, WORLD_W, WORLD_H, ROOF_COLORS)
+        self.renderer = Renderer(city, VIEW_W, VIEW_H, WORLD_W, WORLD_H, ROOF_COLORS)
         self.renderer.camera.follow(self.car, 0, self.camera_blocked, snap=True)
 
         # Weather: it starts out raining lightly, then changes by itself.
         self.weather = Weather("light")
         self.rain = RainEffects([b.rect for b in self.renderer.buildings], city.puddles,
-                                self.renderer.view_slope, (SCREEN_W, SCREEN_H))
+                                self.renderer.view_slope, (VIEW_W, VIEW_H))
         # Other cars and the traffic lights (none start right next to the player).
         self.traffic = Traffic(ROAD_W, CELL, COLS, ROWS, avoid=START)
         # The garage, where delivery money buys upgrades for the car.
@@ -1196,8 +1203,8 @@ class Game:
         if target is not None:
             label = ("DELIVER: " if self.has_package else "PICKUP: ") + target.name
             marker = (target.x, target.y, self.target_color(), label)
-        self.renderer.draw(screen, self.car, marker, self.time, self.car_lights(),
-                           self.weather, self.rain, (self.traffic, self.garage, self.fuel))
+        self.renderer.draw_on(screen, self.car, marker, self.time, self.car_lights(),
+                              self.weather, self.rain, (self.traffic, self.garage, self.fuel))
 
     def draw_hud(self, screen):
         title = self.title_font.render("NIGHT DELIVERIES", True, TITLE_COLOR)
@@ -1880,7 +1887,11 @@ class App:
         self.running = False
 
 
-def main():
+async def main():
+    """The game loop. It's "async" so the same code also runs in a web
+    browser (the web version, made with pygbag): at the end of every frame,
+    `await asyncio.sleep(0)` hands control back to the browser so it can show
+    the frame. On a computer it makes no difference."""
     pygame.mixer.pre_init(22050, -16, 2, 512)    # sound settings (a small buffer, so sounds play promptly)
     pygame.init()
     screen = pygame.display.set_mode((SCREEN_W, SCREEN_H))
@@ -1891,15 +1902,16 @@ def main():
     while app.running:
         # Time since the last frame, in seconds (capped so a hiccup can't
         # make the car jump through a wall).
-        dt = min(clock.tick(FPS) / 1000, 0.05)
+        dt = min(clock.tick(FPS) / 1000, MAX_FRAME_TIME)
         for event in pygame.event.get():
             app.handle_event(event)
         app.update(dt, pygame.key.get_pressed())
         app.draw()
         pygame.display.flip()
+        await asyncio.sleep(0)
 
     pygame.quit()
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())

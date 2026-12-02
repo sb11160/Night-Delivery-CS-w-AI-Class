@@ -214,3 +214,11 @@ Every prompt given to the AI (Claude Code) for this project, word for word and i
 
 
     lets do these, i will share the url, prompt, and github with my professor myself
+
+32. Yes, make it playable
+
+33. so is it not in the github yet im confused
+
+34. Yes, finish it
+
+35. can u finish it now

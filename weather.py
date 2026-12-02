@@ -25,7 +25,7 @@ import random
 
 import pygame
 
-from renderer3d import CAMERA_HEIGHT, FOCAL, HORIZON_Y, LIGHT_MAP_SCALE, NEAR
+from renderer3d import CAMERA_HEIGHT, FOCAL, HORIZON_Y, LIGHT_MAP_SCALE, LITE, NEAR
 
 
 def move_towards(value, target, step):
@@ -143,7 +143,7 @@ class Weather:
 # ----------------------------------------------------------------------------
 
 class RainEffects:
-    MAX_DROPS = 460          # raindrops around the camera in the heaviest rain
+    MAX_DROPS = 280 if LITE else 460     # raindrops around the camera in the heaviest rain (fewer in the web version)
     NEAR_DEPTH = 20          # raindrops are only kept this far...
     FAR_DEPTH = 380          # ...to this far in front of the camera,
     TOP = 230                # and up to this height
